@@ -415,12 +415,8 @@ local function CreateList(headerY)
         h.text, h.sort = col.text, col.sort
         h:SetScript("OnClick", function()
             local s = Sort()
-            if s.craftSort == col.sort then
-                s.craftDesc = not s.craftDesc
-            else
-                s.craftSort = col.sort
-                s.craftDesc = col.sort ~= "item"
-            end
+            s.craftSort, s.craftDesc = ui.NextSorting(s.craftSort, s.craftDesc, col.sort, col.sort ~= "item",
+                "margin", true)
             ns.RefreshWindow()
         end)
         headerButtons[#headerButtons + 1] = h

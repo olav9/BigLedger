@@ -15,7 +15,7 @@ local TOOLTIP_MAX = 15
 local DASH = "|cff606060-|r"
 
 local PERIODS = {
-    { key = "today", text = "Today", long = "Today" },
+    { key = "today", text = "Day", long = "Today" },
     { key = "week", text = "Week", long = "This week" },
     { key = "month", text = "Month", long = "This month" },
     { key = "all", text = "All", long = "All time" },
@@ -23,9 +23,11 @@ local PERIODS = {
 
 local CRAFT_DAYS = 30  -- the crafting cost is shown for the period and for this many days
 
+-- Items: one row per item, in the selected period. History: one row per day, week or month, as the period
+-- buttons say, over all time.
 local VIEWS = {
-    { key = "item", text = "By item" },
-    { key = "day", text = "By day" },
+    { key = "item", text = "Items" },
+    { key = "day", text = "History" },
 }
 
 -- Columns: x offset inside the row, width, justification, sort key. icon: the text leaves room for one.
@@ -102,9 +104,43 @@ local function Settings()
     return s
 end
 
+-- The list's sort key and whether it's descending. The History view has its own: newest first unless changed.
+local function Sorting()
+    local s = Settings()
+    if s.view == "day" then return s.daySort or "item", s.dayDesc ~= false end
+    return s.sort, s.desc
+end
+
+local function SetSorting(key, desc)
+    local s = Settings()
+    if s.view == "day" then
+        s.daySort, s.dayDesc = key, desc
+    else
+        s.sort, s.desc = key, desc
+    end
+end
+
+-- The sorting after a click on a column's header: its first direction, then the other, then the default.
+local function NextSorting(key, desc, column, firstDesc, defaultKey, defaultDesc)
+    if key ~= column then return column, firstDesc end
+    if desc == firstDesc then return column, not firstDesc end
+    return defaultKey, defaultDesc
+end
+
 -- The selected period, on the ledger and crafting tabs alike.
 local function CurrentPeriod()
     return detail and detail.period or Settings().period
+end
+
+-- What a row of the History view covers: "today" (a day), "week" or "month".
+local function Grouping()
+    local period = Settings().period
+    return period == "all" and "today" or period
+end
+
+-- Whether the ledger tab shows the History view or one of its rows, rather than an item.
+local function InHistoryView()
+    return tab == "ledger" and Settings().view == "day" and not (detail and detail.auction)
 end
 
 -------------------------------------------------------------------------------
@@ -112,10 +148,11 @@ end
 -------------------------------------------------------------------------------
 
 -- Start of the period, by the local clock: midnight, Monday, the 1st, or 0 for everything.
-local function PeriodStart(period)
+-- at: a time in the period, instead of now.
+local function PeriodStart(period, at)
     if period == "all" then return 0 end
-    local t = date("*t")
-    t.hour, t.min, t.sec = 0, 0, 0
+    local t = date("*t", at)
+    t.hour, t.min, t.sec, t.isdst = 0, 0, 0, nil
     if period == "week" then
         t.day = t.day - (t.wday + 5) % 7  -- wday: 1 = Sunday
     elseif period == "month" then
@@ -148,14 +185,15 @@ end
 
 local function NewGroup(key, name)
     return {
-        key = key, name = name, sortName = name:lower(), last = 0, entries = {},
+        key = key, name = name, sortName = name:lower(), lastTrade = 0, entries = {},
         bought = 0, spent = 0, sold = 0, earned = 0, ahSold = 0, ahEarned = 0, gross = 0, cut = 0, lost = 0,
         listed = 0, cancelled = 0, expired = 0,
     }
 end
 
 local function AddToGroup(g, e)
-    g.last = max(g.last, e.time or 0)
+    -- Posting, cancelling or expiring is no trade: it doesn't move an item up the list.
+    if e.kind == "purchase" or e.kind == "sale" then g.lastTrade = max(g.lastTrade, e.time or 0) end
     g.entries[#g.entries + 1] = e
     local count = e.count or 1
     if e.kind == "purchase" then
@@ -248,14 +286,25 @@ local function CategoryOptions(entries, since)
     return options
 end
 
+-- The History view's row for a time: a sortable key and a name.
+local function TimeRow(at)
+    local grouping = Grouping()
+    local start = PeriodStart(grouping, at)
+    local key = date("%Y-%m-%d", start)
+    if grouping == "month" then return key, date("%B %Y", start) end
+    if grouping == "week" then
+        return key, date("%d %b", start) .. " - " .. date("%d %b", start + 6.5 * 86400)  -- noon, safe from DST
+    end
+    return key, date("%a %d %b", start)
+end
+
 local function BuildGroups(since, view, allChars)
     local groups, byKey = {}, {}
     for _, e in ipairs(SourceEntries(allChars)) do
         if (e.time or 0) >= since and MatchesFilter(e) then
             local key, name
             if view == "day" then
-                key = date("%Y-%m-%d", e.time)
-                name = date("%a %d %b", e.time)
+                key, name = TimeRow(e.time)
             elseif e.junk then
                 -- Grey items sold to a vendor share one row.
                 key, name = "junk:", "Junk"
@@ -325,7 +374,7 @@ local function AuctionItemName(itemKey)
 end
 
 local SORTERS = {
-    recent = function(g) return g.last end,
+    recent = function(g) return g.lastTrade end,
     item = function(g) return g.sortName end,
     bought = function(g) return g.bought end,
     spent = function(g) return g.spent end,
@@ -466,14 +515,14 @@ end
 local function ShowRowTooltip(row)
     local g = row.group
     if not g then return end
-    local byDay = Settings().view == "day"
+    local timeOnly = Settings().view == "day" and Grouping() == "today"
     GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
     GameTooltip:SetText(g.link or g.name)
     AddGroupStats(g)
     local n = #g.entries
     for i = n, max(1, n - TOOLTIP_MAX + 1), -1 do
         local e = g.entries[i]
-        local when = date(byDay and "%H:%M" or "%m-%d %H:%M", e.time)
+        local when = date(timeOnly and "%H:%M" or "%m-%d %H:%M", e.time)
         local what = g.mixed and (" " .. ItemText(e)) or (e.source == "vendor" and " |cffa0a0a0vendor|r" or "")
         local owner = OwnerName(e)
         local left = format("%s  %s%s%s%s", when, KIND_TEXT[e.kind] or e.kind, what,
@@ -540,7 +589,8 @@ local function LinkInChat(link)
 end
 
 local function OpenDetail(g)
-    detail = { key = g.key, name = g.name, link = g.link, itemID = g.itemID, junk = g.junk, mixed = g.mixed }
+    detail = { key = g.key, name = g.name, link = g.link, itemID = g.itemID, junk = g.junk, mixed = g.mixed,
+        period = g.period }
     GameTooltip:Hide()
     detailScroll:SetVerticalScroll(0)
     Refresh()
@@ -625,6 +675,17 @@ local function ShowEntryTooltip(row)
     GameTooltip:Show()
 end
 
+-- From a day's, week's or month's transactions to all those of one of its items, in the Items view.
+local function OpenEntryItem(e)
+    Settings().view = "item"
+    if e.junk then
+        OpenDetail({ key = "junk:", name = "Junk", junk = true, mixed = true, period = "all" })
+    else
+        local name = ns.EntryName(e) or "?"
+        OpenDetail({ key = name, name = name, link = e.link, itemID = e.itemID, period = "all" })
+    end
+end
+
 local function CreateDetailRow(i)
     local row = CreateRowFrame(detailContent, i)
     row.cells = CreateCells(row, DETAIL_COLUMNS)
@@ -637,13 +698,15 @@ local function CreateDetailRow(i)
             LinkInChat(e.link)
         elseif IsControlKeyDown() then
             ns.OpenCraft(e.itemID)
+        elseif Settings().view == "day" and detail and detail.mixed then
+            OpenEntryItem(e)
         end
     end)
     detailRows[i] = row
     return row
 end
 
-local function FillDetailRow(row, e, byDay, mixed)
+local function FillDetailRow(row, e, timeOnly, mixed)
     local count = e.count or 1
     local what = PlayerName(e)
     if mixed then
@@ -657,7 +720,7 @@ local function FillDetailRow(row, e, byDay, mixed)
     local amount = ProfitAmount(e)
     local cells = row.cells
     row.entry = e
-    cells[1]:SetText(date(byDay and "%H:%M" or "%m-%d %H:%M", e.time))
+    cells[1]:SetText(date(timeOnly and "%H:%M" or "%m-%d %H:%M", e.time))
     cells[2]:SetText(KIND_TEXT[e.kind] or e.kind)
     cells[3]:SetText(what or DASH)
     cells[4]:SetText(CountText(count))
@@ -679,12 +742,16 @@ end
 -- Refresh
 -------------------------------------------------------------------------------
 
+local TIME_HEADERS = { today = "Day", week = "Week", month = "Month" }
+
 local function UpdateButtons()
     local s = Settings()
-    local period = CurrentPeriod()
+    local historyView = InHistoryView()
+    local period = historyView and Grouping() or CurrentPeriod()
     local view = detail and detail.auction and "item" or s.view
     for _, b in ipairs(periodButtons) do
         if b.key == period then b:LockHighlight() else b:UnlockHighlight() end
+        if b.key == "all" then b:SetShown(not historyView) end  -- one row for everything is the totals row
     end
     for _, b in ipairs(viewButtons) do
         if b.key == view then b:LockHighlight() else b:UnlockHighlight() end
@@ -693,10 +760,11 @@ local function UpdateButtons()
     craftedCheck:SetChecked(s.craftedOnly and true or false)
     categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
     categoryButton.clear:SetShown(category ~= nil)
+    local sort, desc = Sorting()
     for _, h in ipairs(headerButtons) do
         local text = h.text
-        if h.sort == "item" and s.view == "day" then text = "Day" end
-        if h.sort == s.sort then text = text .. (s.desc and " |cffffd100v|r" or " |cffffd100^|r") end
+        if h.sort == "item" and s.view == "day" then text = TIME_HEADERS[Grouping()] end
+        if h.sort == sort then text = text .. (desc and " |cffffd100v|r" or " |cffffd100^|r") end
         h.label:SetText(text)
     end
 end
@@ -776,7 +844,8 @@ local function RefreshDetail(group, byDay)
 
     local n = #group.entries
     for i = 1, n do
-        FillDetailRow(detailRows[i] or CreateDetailRow(i), group.entries[n - i + 1], byDay, detail.mixed)
+        FillDetailRow(detailRows[i] or CreateDetailRow(i), group.entries[n - i + 1],
+            byDay and Grouping() == "today", detail.mixed)
     end
     for i = n + 1, #detailRows do
         detailRows[i]:Hide()
@@ -830,7 +899,7 @@ Refresh = function()
         RefreshDetail(ItemGroup(key.itemID, name, suffixed, PeriodStart(detail.period or s.period), s.allChars), false)
         return
     end
-    local groups = BuildGroups(PeriodStart(s.period), s.view, s.allChars)
+    local groups = BuildGroups(byDay and 0 or PeriodStart(CurrentPeriod()), s.view, s.allChars)
     if detail then
         local group
         for _, g in ipairs(groups) do
@@ -839,7 +908,7 @@ Refresh = function()
         RefreshDetail(group or NewGroup(detail.key, detail.name), byDay)
         return
     end
-    SortGroups(groups, s.sort, s.desc)
+    SortGroups(groups, Sorting())
 
     local sum = NewGroup("total", "Total")
     for i, g in ipairs(groups) do
@@ -859,8 +928,8 @@ Refresh = function()
         rows[i].group = nil
     end
     content:SetHeight(max(1, #groups * ROW_HEIGHT))
-    emptyText:SetText((searchText ~= "" or category) and "Nothing matches the filter in this period."
-        or "Nothing recorded in this period.")
+    emptyText:SetText(((searchText ~= "" or category) and "Nothing matches the filter" or "Nothing recorded")
+        .. (byDay and "." or " in this period."))
     emptyText:SetShown(#groups == 0)
 
     -- Totals row, in the same columns as the rows; profit has deposits lost taken out.
@@ -890,7 +959,7 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
         b:SetText(item.text)
         b.key = item.key
         b:SetScript("OnClick", function()
-            -- Switching views leaves the transactions screen; so does the period for a single day.
+            -- Switching views leaves the transactions screen; so does the period in the History view.
             if settingKey == "view" or (Settings().view == "day" and not (detail and detail.auction)) then
                 detail = nil
             elseif detail then
@@ -968,7 +1037,7 @@ local function ToggleCategoryMenu()
     end
     local s = Settings()
     local entries = tab == "crafting" and ns.CraftingTab.Items() or SourceEntries(s.allChars)
-    local options = CategoryOptions(entries, PeriodStart(CurrentPeriod()))
+    local options = CategoryOptions(entries, InHistoryView() and 0 or PeriodStart(CurrentPeriod()))
     local menu, buttons = categoryMenu.menu, categoryMenu.buttons
     for i, option in ipairs(options) do
         local b = buttons[i]
@@ -1370,13 +1439,11 @@ local function CreateWindow()
         h.label:SetJustifyH(col.justify)
         h.text, h.sort = col.text, col.sort
         h:SetScript("OnClick", function()
-            local s = Settings()
-            if s.sort == col.sort then
-                s.desc = not s.desc
-            else
-                s.sort = col.sort
-                s.desc = col.sort ~= "item"
-            end
+            local sort, desc = Sorting()
+            local history = Settings().view == "day"
+            -- Biggest or newest first, but item names from A. By default the latest trade or date is on top.
+            SetSorting(NextSorting(sort, desc, col.sort, col.sort ~= "item" or history,
+                history and "item" or "recent", true))
             Refresh()
         end)
         headerButtons[#headerButtons + 1] = h
@@ -1422,7 +1489,8 @@ end
 -- Shared with CraftingTab.lua.
 ns.ui = {
     WIDTH = WIDTH, ROW_HEIGHT = ROW_HEIGHT, ICON_SIZE = ICON_SIZE, DASH = DASH, CRAFT_DAYS = CRAFT_DAYS,
-    Settings = Settings, CurrentPeriod = CurrentPeriod, OnCraftingItem = OnCraftingItem, OpenIngredient = OpenIngredient,
+    Settings = Settings, NextSorting = NextSorting, CurrentPeriod = CurrentPeriod,
+    OnCraftingItem = OnCraftingItem, OpenIngredient = OpenIngredient,
     PeriodStart = PeriodStart, PeriodLabel = PeriodLabel,
     SourceEntries = SourceEntries, MatchesFilter = MatchesFilter, NewGroup = NewGroup, AddToGroup = AddToGroup,
     SellThrough = SellThrough, CraftWindows = CraftWindows,
