@@ -1,0 +1,166 @@
+-- Estimated crafting cost from what the ingredients were bought for. Loaded after Ledger.lua; uses
+-- ns.ItemIDFromLink and ns.Debug, and provides ns.CraftCost(itemID) for the window.
+--
+-- Known recipes are saved account-wide (LedgerDB.recipes) when a profession window is open:
+-- [recipeID] = { item = outputItemID, min, max, reagents = { { id, count }, ... } }.
+-- The cost isn't part of Profit: the ingredients already count there as purchases.
+
+local ADDON, ns = ...
+
+local PRICE_DAYS = 30     -- average purchases this recent; older ones only as a fallback
+local LEARN_DELAY = 0.5   -- seconds: merges the burst of updates when a profession opens
+
+local learned = {}        -- [recipeID] = true once saved this session
+local learnPending = false
+
+-------------------------------------------------------------------------------
+-- Learning recipes
+-------------------------------------------------------------------------------
+
+local function ReadRecipe(recipeID)
+    local ok, schematic = pcall(C_TradeSkillUI.GetRecipeSchematic, recipeID, false)
+    if not ok or not schematic then return end
+
+    local item = schematic.outputItemID
+    if not item and C_TradeSkillUI.GetRecipeOutputItemData then
+        local ok2, output = pcall(C_TradeSkillUI.GetRecipeOutputItemData, recipeID)
+        item = ok2 and output and (output.itemID or ns.ItemIDFromLink(output.hyperlink)) or nil
+    end
+    if not item then return end  -- enchants and the like make no item
+
+    local basic = Enum.CraftingReagentType and Enum.CraftingReagentType.Basic or 1
+    local reagents = {}
+    for _, slot in ipairs(schematic.reagentSlotSchematics or {}) do
+        local reagent = slot.reagents and slot.reagents[1]
+        if slot.reagentType == basic and reagent and reagent.itemID then
+            reagents[#reagents + 1] = { id = reagent.itemID, count = slot.quantityRequired or 1 }
+        end
+    end
+    if #reagents == 0 then return end
+    local least = max(1, schematic.quantityMin or 1)
+    return { item = item, min = least, max = max(least, schematic.quantityMax or least), reagents = reagents }
+end
+
+local function LearnRecipes()
+    learnPending = false
+    if not (LedgerDB and C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic) then return end
+    if C_TradeSkillUI.IsTradeSkillReady and not C_TradeSkillUI.IsTradeSkillReady() then return end
+    -- Someone else's professions, opened from a chat link or the guild list.
+    if C_TradeSkillUI.IsTradeSkillLinked and C_TradeSkillUI.IsTradeSkillLinked() then return end
+    if C_TradeSkillUI.IsTradeSkillGuild and C_TradeSkillUI.IsTradeSkillGuild() then return end
+
+    local getIDs = C_TradeSkillUI.GetAllRecipeIDs or C_TradeSkillUI.GetFilteredRecipeIDs
+    local ids = getIDs and getIDs() or {}
+    LedgerDB.recipes = LedgerDB.recipes or {}
+    local saved, skipped = 0, 0
+    for _, recipeID in ipairs(ids) do
+        if not learned[recipeID] then
+            local info = C_TradeSkillUI.GetRecipeInfo(recipeID)
+            if info and info.learned then
+                learned[recipeID] = true
+                local recipe = ReadRecipe(recipeID)
+                LedgerDB.recipes[recipeID] = recipe
+                if recipe then saved = saved + 1 else skipped = skipped + 1 end
+            end
+        end
+    end
+    if saved + skipped > 0 then
+        ns.Debug("recipes: saved", saved, "without an item or ingredients", skipped, "of", #ids, "listed")
+        if ns.RefreshWindow then ns.RefreshWindow() end
+    end
+end
+
+local function LearnSoon()
+    if learnPending then return end
+    learnPending = true
+    C_Timer.After(LEARN_DELAY, function()
+        local ok, err = pcall(LearnRecipes)
+        if not ok then ns.Debug("error learning recipes", err) end
+    end)
+end
+
+-------------------------------------------------------------------------------
+-- Cost
+-------------------------------------------------------------------------------
+
+-- [itemID] = { unit = price per unit, vendor or older = true }: purchases in the last PRICE_DAYS by every
+-- character on the same auction house, else a vendor's current price, else the latest older purchase.
+local function PurchasePrices()
+    local since = time() - PRICE_DAYS * 86400
+    local recent, older, prices = {}, {}, {}
+    for _, char in pairs(ns.EconomyCharacters()) do
+        for _, e in ipairs(char.entries or {}) do
+            local count = e.count or 1
+            if e.kind == "purchase" and e.price and count > 0 then
+                local id = e.itemID or ns.ItemIDFromLink(e.link)
+                if id and (e.time or 0) >= since then
+                    local r = recent[id] or { price = 0, count = 0 }
+                    r.price, r.count = r.price + e.price, r.count + count
+                    recent[id] = r
+                elseif id and (not older[id] or e.time > older[id].time) then
+                    older[id] = { time = e.time or 0, unit = e.price / count }
+                end
+            end
+        end
+    end
+    for id, o in pairs(older) do prices[id] = { unit = o.unit, older = true } end
+    for id, unit in pairs(LedgerDB.vendorPrices or {}) do prices[id] = { unit = unit, vendor = true } end
+    for id, r in pairs(recent) do prices[id] = { unit = r.price / r.count } end
+    return prices
+end
+
+-- The cheapest recipe for the item, preferring one whose ingredients all have a price.
+-- visiting holds the items being worked out, so recipes that make each other don't loop.
+local function CostOf(itemID, prices, visiting)
+    if visiting[itemID] then return end
+    visiting[itemID] = true
+    local best
+    for _, recipe in pairs(LedgerDB.recipes or {}) do
+        if recipe.item == itemID then
+            local result = { total = 0, unknown = 0, parts = {}, min = recipe.min, max = recipe.max }
+            for _, reagent in ipairs(recipe.reagents) do
+                local part = { itemID = reagent.id, count = reagent.count }
+                local price = prices[reagent.id]
+                if price then
+                    part.unit, part.older, part.vendor = price.unit, price.older, price.vendor
+                else
+                    -- Never bought: what it costs to craft, if that's known.
+                    local made = CostOf(reagent.id, prices, visiting)
+                    if made and made.unknown == 0 then part.unit, part.crafted = made.unit, true end
+                end
+                if part.unit then
+                    result.total = result.total + part.unit * part.count
+                else
+                    result.unknown = result.unknown + 1
+                end
+                result.parts[#result.parts + 1] = part
+            end
+            result.unit = result.total / ((recipe.min + recipe.max) / 2)
+            if not best or result.unknown < best.unknown
+                or (result.unknown == best.unknown and result.unit < best.unit) then
+                best = result
+            end
+        end
+    end
+    visiting[itemID] = nil
+    return best
+end
+
+-- What crafting one of the item costs, or nil without a known recipe: { unit = copper each,
+-- total = copper per craft, min, max = items per craft, unknown = ingredients without a price,
+-- parts = { { itemID, count, unit, older, vendor, crafted }, ... } }.
+function ns.CraftCost(itemID)
+    if not (itemID and LedgerDB and LedgerDB.recipes and next(LedgerDB.recipes)) then return end
+    return CostOf(itemID, PurchasePrices(), {})
+end
+ns.CRAFT_PRICE_DAYS = PRICE_DAYS
+
+-------------------------------------------------------------------------------
+-- Events
+-------------------------------------------------------------------------------
+
+local frame = CreateFrame("Frame")
+frame:SetScript("OnEvent", LearnSoon)
+for _, event in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "NEW_RECIPE_LEARNED" }) do
+    pcall(frame.RegisterEvent, frame, event)
+end

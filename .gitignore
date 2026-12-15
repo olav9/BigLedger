@@ -1,0 +1,14 @@
+# Claude Code personal settings
+.claude/settings.local.json
+
+# Packager output
+.release/
+*.zip
+
+# Editor and OS files
+.vscode/
+.idea/
+*.bak
+Thumbs.db
+desktop.ini
+.DS_Store

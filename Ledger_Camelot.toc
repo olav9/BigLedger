@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Ledger
+## Notes: Tracks what you buy and sell at the auction house and vendors.
+## Author: olsen
+## Version: @project-version@
+## SavedVariables: LedgerDB
+
+Ledger.lua
+Vendor.lua
+Crafting.lua
+LedgerWindow.lua

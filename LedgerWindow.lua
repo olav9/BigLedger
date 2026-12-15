@@ -1,0 +1,1073 @@
+-- Ledger window: entries grouped by item or by day, filtered to today, this week, this month or
+-- everything, for this character or all characters. Clicking a row opens its transactions.
+-- Opened with /ledger. Loaded after Ledger.lua;
+-- uses ns.EconomyCharacters, ns.char, ns.EntryName, ns.ItemIDFromLink, ns.ItemIDForName and ns.Money.
+
+local ADDON, ns = ...
+
+local WIDTH, HEIGHT = 860, 500
+local ROW_HEIGHT = 22
+local ICON_SIZE = 18
+local QUESTION_MARK = 134400
+local JUNK_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
+local TOOLTIP_MAX = 15
+local DASH = "|cff606060-|r"
+
+local PERIODS = {
+    { key = "today", text = "Today" },
+    { key = "week", text = "Week" },
+    { key = "month", text = "Month" },
+    { key = "all", text = "All" },
+}
+
+local VIEWS = {
+    { key = "item", text = "By item" },
+    { key = "day", text = "By day" },
+}
+
+-- Columns: x offset inside the row, width, justification, sort key. icon: the text leaves room for one.
+local COLUMNS = {
+    { text = "Item", x = 0, width = 250, justify = "LEFT", sort = "item", icon = true },
+    { text = "Bought", x = 255, width = 60, justify = "RIGHT", sort = "bought" },
+    { text = "Spent", x = 320, width = 135, justify = "RIGHT", sort = "spent" },
+    { text = "Sold", x = 460, width = 60, justify = "RIGHT", sort = "sold" },
+    { text = "Earned", x = 525, width = 135, justify = "RIGHT", sort = "earned" },
+    { text = "Profit", x = 665, width = 140, justify = "RIGHT", sort = "profit" },
+}
+
+-- The transactions screen. "Amount" is what the entry added to or took from the profit.
+local DETAIL_COLUMNS = {
+    { text = "When", x = 6, width = 95, justify = "LEFT" },
+    { text = "Type", x = 105, width = 75, justify = "LEFT" },
+    { text = "Buyer / seller", mixedText = "Item", x = 185, width = 175, justify = "LEFT" },
+    { text = "Count", x = 365, width = 50, justify = "RIGHT" },
+    { text = "Each", x = 420, width = 125, justify = "RIGHT" },
+    { text = "Fee", x = 550, width = 110, justify = "RIGHT" },
+    { text = "Amount", x = 665, width = 140, justify = "RIGHT" },
+}
+
+local KIND_TEXT = {
+    sale = "|cff40ff40Sold|r",
+    purchase = "|cffff8040Bought|r",
+    listing = "|cff80c0ffListed|r",
+    expired = "|cffa0a0a0Expired|r",
+    cancelled = "|cffa0a0a0Cancelled|r",
+}
+
+local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck
+local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
+local Refresh  -- defined below; the row handlers call it
+
+-- The transactions screen: detail is the clicked row's { key, name, link, itemID, junk, mixed }, or nil
+-- for the list.
+local detail, detailBar, detailScroll, detailContent, detailTotals
+local detailHeaders, detailRows = {}, {}
+local listParts, detailParts = {}, {}  -- the frames that only belong to one of the two screens
+local owners = {}  -- [entry] = character key, rebuilt on each refresh
+
+-- Filters last for the session only, so the window never opens with a forgotten filter after a reload.
+local searchText = ""    -- lower case
+local category           -- nil for all, or { class = classID, subclass = subClassID or nil, text = label }
+local categoryButton, categoryMenu
+
+local function Settings()
+    LedgerDB.window = LedgerDB.window or {}
+    local s = LedgerDB.window
+    s.period = s.period or "week"
+    s.sort = s.sort or "recent"
+    s.view = s.view or "item"
+    if s.desc == nil then s.desc = true end
+    return s
+end
+
+-------------------------------------------------------------------------------
+-- Data
+-------------------------------------------------------------------------------
+
+-- Start of the period, by the local clock: midnight, Monday, the 1st, or 0 for everything.
+local function PeriodStart(period)
+    if period == "all" then return 0 end
+    local t = date("*t")
+    t.hour, t.min, t.sec = 0, 0, 0
+    if period == "week" then
+        t.day = t.day - (t.wday + 5) % 7  -- wday: 1 = Sunday
+    elseif period == "month" then
+        t.day = 1
+    end
+    return time(t)
+end
+
+-- The entries to show: this character's, or those of every character
+-- on the same auction house (owners records whose they are).
+local function SourceEntries(allChars)
+    wipe(owners)
+    if not allChars then return ns.char.entries end
+    local list = {}
+    for key, char in pairs(ns.EconomyCharacters()) do
+        for _, e in ipairs(char.entries or {}) do
+            list[#list + 1] = e
+            owners[e] = key
+        end
+    end
+    return list
+end
+
+-- What a sale earned: the price minus the auction house cut. The mail's money also returns the
+-- listing deposit, which was paid out earlier, so it isn't profit.
+local function SaleProceeds(e)
+    if e.price then return e.price - (e.cut or 0) end
+    return e.net or 0
+end
+
+local function NewGroup(key, name)
+    return {
+        key = key, name = name, sortName = name:lower(), last = 0, entries = {},
+        bought = 0, spent = 0, sold = 0, earned = 0, ahSold = 0, ahEarned = 0, gross = 0, cut = 0, lost = 0,
+        listed = 0, cancelled = 0, expired = 0,
+    }
+end
+
+local function AddToGroup(g, e)
+    g.last = max(g.last, e.time or 0)
+    g.entries[#g.entries + 1] = e
+    local count = e.count or 1
+    if e.kind == "purchase" then
+        g.bought = g.bought + count
+        g.spent = g.spent + (e.price or 0)
+    elseif e.kind == "sale" then
+        g.sold = g.sold + count
+        g.earned = g.earned + SaleProceeds(e)
+        -- Vendor sales stay out of the average sale price and sell-through.
+        if e.source ~= "vendor" then
+            g.ahSold = g.ahSold + count
+            g.ahEarned = g.ahEarned + SaleProceeds(e)
+            g.gross = g.gross + (e.price or 0)
+        end
+        g.cut = g.cut + (e.cut or 0)
+    elseif e.kind == "listing" then
+        g.listed = g.listed + count
+    elseif e.kind == "cancelled" or e.kind == "expired" then
+        g[e.kind] = g[e.kind] + count
+        g.lost = g.lost + (e.deposit or 0)
+    end
+end
+
+local itemClasses = {}  -- [itemID] = { class, subclass, className, subclassName }, or false
+
+-- The entry's item class, or nil while its item ID is unknown.
+local function ItemClass(e)
+    local itemID = e.itemID or ns.ItemIDFromLink(e.link) or ns.ItemIDForName(ns.EntryName(e))
+    if not itemID then return end
+    local info = itemClasses[itemID]
+    if info == nil then
+        info = false
+        local getInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+        if getInstant then
+            local ok, _, className, subclassName, _, _, class, subclass = pcall(getInstant, itemID)
+            if ok and class then
+                info = { class = class, subclass = subclass, className = className, subclassName = subclassName }
+            end
+        end
+        itemClasses[itemID] = info
+    end
+    return info or nil
+end
+
+local function MatchesFilter(e)
+    if searchText ~= "" then
+        local name = ns.EntryName(e)
+        if not (name and name:lower():find(searchText, 1, true)) and not (e.junk and searchText == "junk") then
+            return false
+        end
+    end
+    if category then
+        local info = ItemClass(e)
+        if not info or info.class ~= category.class then return false end
+        if category.subclass and info.subclass ~= category.subclass then return false end
+    end
+    return true
+end
+
+-- The categories found in the period, as menu options: each class, then its subclasses if it has several.
+local function CategoryOptions(since, allChars)
+    local classes, byID = {}, {}
+    for _, e in ipairs(SourceEntries(allChars)) do
+        local info = (e.time or 0) >= since and ItemClass(e)
+        if info then
+            local c = byID[info.class]
+            if not c then
+                c = { class = info.class, text = info.className or "?", subs = {}, seen = {} }
+                byID[info.class] = c
+                classes[#classes + 1] = c
+            end
+            if info.subclass and not c.seen[info.subclass] then
+                c.seen[info.subclass] = true
+                c.subs[#c.subs + 1] = {
+                    class = info.class, subclass = info.subclass, text = info.subclassName or "?", indent = true,
+                }
+            end
+        end
+    end
+    local function byText(a, b) return a.text < b.text end
+    table.sort(classes, byText)
+    local options = { { text = "All categories", all = true } }
+    for _, c in ipairs(classes) do
+        options[#options + 1] = { class = c.class, text = c.text }
+        if #c.subs > 1 then
+            table.sort(c.subs, byText)
+            for _, sub in ipairs(c.subs) do options[#options + 1] = sub end
+        end
+    end
+    return options
+end
+
+local function BuildGroups(since, view, allChars)
+    local groups, byKey = {}, {}
+    for _, e in ipairs(SourceEntries(allChars)) do
+        if (e.time or 0) >= since and MatchesFilter(e) then
+            local key, name
+            if view == "day" then
+                key = date("%Y-%m-%d", e.time)
+                name = date("%a %d %b", e.time)
+            elseif e.junk then
+                -- Grey items sold to a vendor share one row.
+                key, name = "junk:", "Junk"
+            else
+                key = ns.EntryName(e) or "?"
+                name = key
+            end
+            local g = byKey[key]
+            if not g then
+                g = NewGroup(key, name)
+                if view == "day" then g.sortName = key end
+                g.junk = e.junk
+                g.mixed = view == "day" or e.junk  -- holds several items
+                byKey[key] = g
+                groups[#groups + 1] = g
+            end
+            if not g.mixed then
+                g.link = g.link or e.link
+                g.itemID = g.itemID or e.itemID or ns.ItemIDFromLink(e.link)
+            end
+            AddToGroup(g, e)
+        end
+    end
+    for _, g in ipairs(groups) do
+        g.profit = g.earned - g.spent - g.lost
+        table.sort(g.entries, function(a, b) return (a.time or 0) < (b.time or 0) end)
+        -- Sales only carry a name: find the ID (learned from links and bags), then the link,
+        -- which may only arrive later (GET_ITEM_INFO_RECEIVED refreshes the window).
+        if not g.mixed then
+            if not g.itemID and g.name ~= "?" then g.itemID = ns.ItemIDForName(g.name) end
+            if not g.link and g.itemID then
+                local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+                local ok, _, link = pcall(getInfo, g.itemID)
+                if ok and link then g.link = link end
+            end
+        end
+    end
+    return groups
+end
+
+local SORTERS = {
+    recent = function(g) return g.last end,
+    item = function(g) return g.sortName end,
+    bought = function(g) return g.bought end,
+    spent = function(g) return g.spent end,
+    sold = function(g) return g.sold end,
+    earned = function(g) return g.earned end,
+    profit = function(g) return g.profit end,
+}
+
+local function SortGroups(groups, key, desc)
+    local value = SORTERS[key] or SORTERS.recent
+    table.sort(groups, function(a, b)
+        local va, vb = value(a), value(b)
+        if va == vb then return a.sortName < b.sortName end
+        if desc then return va > vb end
+        return va < vb
+    end)
+end
+
+-------------------------------------------------------------------------------
+-- Formatting
+-------------------------------------------------------------------------------
+
+local function SignedMoney(copper)
+    if copper < 0 then return "|cffff6060-|r" .. ns.Money(-copper) end
+    return ns.Money(copper)
+end
+
+local function CountText(count)
+    return count == 0 and DASH or format("|cffa0a0a0%d|r", count)
+end
+
+local function MoneyText(count, copper)
+    return (count == 0 and copper == 0) and DASH or ns.Money(copper)
+end
+
+-- Sold share of the auctions that ended: sold / (sold + cancelled + expired).
+local function SellThrough(sold, cancelled, expired)
+    local ended = sold + cancelled + expired
+    if ended == 0 then return end
+    return floor(sold / ended * 100 + 0.5)
+end
+
+local function Icon(g)
+    if g.junk then return JUNK_ICON end
+    if g.itemID and C_Item and C_Item.GetItemIconByID then
+        local ok, icon = pcall(C_Item.GetItemIconByID, g.itemID)
+        if ok and icon then return icon end
+    end
+    return QUESTION_MARK
+end
+
+local function EntryAmount(e)
+    if e.kind == "sale" then return SaleProceeds(e) end
+    if e.kind == "expired" or e.kind == "cancelled" then return e.deposit and -e.deposit end
+    return e.price
+end
+
+local function OwnerName(e)
+    local key = owners[e]
+    return key and key:match("^[^-]+")
+end
+
+-- The item, for rows that mix items, marked when it was a vendor.
+local function ItemText(e)
+    return (e.link or ns.EntryName(e) or "?") .. (e.source == "vendor" and "  |cffa0a0a0vendor|r" or "")
+end
+
+local GREY = 0.65
+
+local function AddStat(label, value)
+    GameTooltip:AddDoubleLine(label, value, GREY, GREY, GREY, 1, 1, 1)
+end
+
+-- The crafting cost of one item, "58s 58c" or "4s 36c + 1 unknown", and the margin: the average
+-- auction house sale after the cut, minus that cost. No margin without sales or with unknown prices.
+local function CraftTexts(g, craft)
+    local cost = craft.unknown < #craft.parts and ns.Money(craft.unit) or nil
+    if craft.unknown > 0 then
+        cost = (cost and (cost .. " + ") or "") .. format("|cffa0a0a0%d unknown|r", craft.unknown)
+    end
+    local margin = craft.unknown == 0 and g.ahSold > 0 and SignedMoney(g.ahEarned / g.ahSold - craft.unit) or nil
+    return cost, margin
+end
+
+-- Averages, fees and sell-through for the group, above its entries.
+-- Per-unit averages only make sense for one item, so a day or the junk row doesn't show them.
+local function AddGroupStats(g)
+    local before = GameTooltip:NumLines()
+    if not g.mixed and g.bought > 0 then AddStat("Average paid", ns.Money(g.spent / g.bought) .. " each") end
+    if not g.mixed and g.ahSold > 0 then AddStat("Average sale price", ns.Money(g.gross / g.ahSold) .. " each") end
+    local craft = not g.mixed and ns.CraftCost(g.itemID)
+    if craft then
+        local cost, margin = CraftTexts(g, craft)
+        AddStat("Crafting cost each", cost)
+        if margin then AddStat("Margin each, after the cut", margin) end
+    end
+    if g.cut > 0 then AddStat("Auction house cut", ns.Money(g.cut)) end
+    if g.lost > 0 then AddStat("Deposits lost", ns.Money(g.lost)) end
+    local rate = SellThrough(g.ahSold, g.cancelled, g.expired)
+    if rate then
+        AddStat("Sell-through", format("%d%%  |cffa0a0a0(%d sold, %d cancelled, %d expired)|r",
+            rate, g.ahSold, g.cancelled, g.expired))
+    end
+    if g.listed > 0 then AddStat("Listed", tostring(g.listed)) end
+    if GameTooltip:NumLines() > before then GameTooltip:AddLine(" ") end
+end
+
+local function ShowRowTooltip(row)
+    local g = row.group
+    if not g then return end
+    local byDay = Settings().view == "day"
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:SetText(g.link or g.name)
+    AddGroupStats(g)
+    local n = #g.entries
+    for i = n, max(1, n - TOOLTIP_MAX + 1), -1 do
+        local e = g.entries[i]
+        local when = date(byDay and "%H:%M" or "%m-%d %H:%M", e.time)
+        local what = g.mixed and (" " .. ItemText(e)) or (e.source == "vendor" and " |cffa0a0a0vendor|r" or "")
+        local owner = OwnerName(e)
+        local left = format("%s  %s%s%s%s", when, KIND_TEXT[e.kind] or e.kind, what,
+            (e.count and e.count > 1) and (" x" .. e.count) or "",
+            owner and ("  |cffa0a0a0" .. owner .. "|r") or "")
+        local amount = EntryAmount(e)
+        local right = amount and SignedMoney(amount) or ""
+        if e.kind == "expired" or e.kind == "cancelled" then
+            right = amount and ("deposit " .. SignedMoney(amount)) or ""
+        elseif e.kind == "listing" and e.deposit then
+            right = right .. "  |cffa0a0a0deposit|r " .. ns.Money(e.deposit)
+        end
+        GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 1, 1)
+    end
+    if n > TOOLTIP_MAX then
+        GameTooltip:AddLine(format("and %d older", n - TOOLTIP_MAX), GREY, GREY, GREY)
+    end
+    GameTooltip:Show()
+end
+
+-------------------------------------------------------------------------------
+-- Rows
+-------------------------------------------------------------------------------
+
+-- The cells of a row (or a totals row), placed by the given columns.
+local function CreateCells(parent, columns)
+    local cells = {}
+    for c, col in ipairs(columns) do
+        local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        fs:SetJustifyH(col.justify)
+        fs:SetWordWrap(false)
+        fs:SetHeight(ROW_HEIGHT)
+        if col.icon then
+            fs:SetPoint("LEFT", col.x + ICON_SIZE + 6, 0)
+            fs:SetWidth(col.width - ICON_SIZE - 6)
+        else
+            fs:SetPoint("LEFT", col.x, 0)
+            fs:SetWidth(col.width)
+        end
+        cells[c] = fs
+    end
+    return cells
+end
+
+-- An empty striped row with a hover highlight.
+local function CreateRowFrame(parent, i)
+    local row = CreateFrame("Button", nil, parent)
+    row:SetHeight(ROW_HEIGHT)
+    row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
+    row:SetPoint("RIGHT", parent, "RIGHT")
+
+    local stripe = row:CreateTexture(nil, "BACKGROUND")
+    stripe:SetAllPoints()
+    stripe:SetColorTexture(1, 1, 1, (i % 2 == 0) and 0.04 or 0)
+
+    local highlight = row:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetAllPoints()
+    highlight:SetColorTexture(1, 1, 1, 0.1)
+    return row
+end
+
+local function LinkInChat(link)
+    if link then ChatEdit_InsertLink(link) end
+end
+
+local function OpenDetail(g)
+    detail = { key = g.key, name = g.name, link = g.link, itemID = g.itemID, junk = g.junk, mixed = g.mixed }
+    GameTooltip:Hide()
+    detailScroll:SetVerticalScroll(0)
+    Refresh()
+end
+
+local function CloseDetail()
+    detail = nil
+    GameTooltip:Hide()
+    Refresh()
+end
+
+local function CreateRow(i)
+    local row = CreateRowFrame(content, i)
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(ICON_SIZE, ICON_SIZE)
+    row.icon:SetPoint("LEFT", 2, 0)
+    row.cells = CreateCells(row, COLUMNS)
+
+    row:SetScript("OnEnter", ShowRowTooltip)
+    row:SetScript("OnLeave", GameTooltip_Hide)
+    row:SetScript("OnClick", function(self)
+        if not self.group then return end
+        -- Shift-click links the item in chat, like bag items; a plain click opens its transactions.
+        if IsModifiedClick("CHATLINK") then LinkInChat(self.group.link) else OpenDetail(self.group) end
+    end)
+    rows[i] = row
+    return row
+end
+
+-- What the entry added to the profit (negative: took from it), or nil for a listing or an unknown deposit.
+local function ProfitAmount(e)
+    if e.kind == "sale" then return SaleProceeds(e) end
+    if e.kind == "purchase" then return e.price and -e.price end
+    if e.kind == "expired" or e.kind == "cancelled" then return e.deposit and -e.deposit end
+end
+
+local function PlayerName(e)
+    return e.player and e.player ~= "" and e.player or nil
+end
+
+local DEPOSIT_TEXT = {
+    sale = "Deposit returned",
+    listing = "Deposit",
+    expired = "Deposit lost",
+    cancelled = "Deposit lost",
+}
+
+local function ShowEntryTooltip(row)
+    local e = row.entry
+    if not e then return end
+    local count = e.count or 1
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:SetText(e.link or ns.EntryName(e) or "?")
+    GameTooltip:AddDoubleLine((KIND_TEXT[e.kind] or e.kind) .. (count > 1 and (" x" .. count) or ""),
+        date("%Y-%m-%d %H:%M", e.time), 1, 1, 1, 1, 1, 1)
+    if e.price then
+        AddStat(e.kind == "listing" and "Asking price" or "Price", ns.Money(e.price))
+        if count > 1 then AddStat("Each", ns.Money(e.price / count)) end
+    end
+    if e.cut then AddStat("Auction house cut", ns.Money(e.cut)) end
+    if e.deposit and DEPOSIT_TEXT[e.kind] then AddStat(DEPOSIT_TEXT[e.kind], ns.Money(e.deposit)) end
+    if e.net then AddStat("Received in the mail", ns.Money(e.net)) end
+    if e.source == "vendor" then AddStat("Vendor", e.vendor or "?") end
+    if PlayerName(e) then AddStat(e.kind == "purchase" and "Seller" or "Buyer", PlayerName(e)) end
+    if OwnerName(e) then AddStat("Character", OwnerName(e)) end
+    GameTooltip:Show()
+end
+
+local function CreateDetailRow(i)
+    local row = CreateRowFrame(detailContent, i)
+    row.cells = CreateCells(row, DETAIL_COLUMNS)
+    row:SetScript("OnEnter", ShowEntryTooltip)
+    row:SetScript("OnLeave", GameTooltip_Hide)
+    row:SetScript("OnClick", function(self)
+        if IsModifiedClick("CHATLINK") and self.entry then LinkInChat(self.entry.link) end
+    end)
+    detailRows[i] = row
+    return row
+end
+
+local function FillDetailRow(row, e, byDay, mixed)
+    local count = e.count or 1
+    local what = PlayerName(e)
+    if mixed then
+        what = ItemText(e)
+    elseif e.source == "vendor" then
+        what = (e.vendor or "") .. " |cffa0a0a0(vendor)|r"
+    end
+    local owner = OwnerName(e)
+    if owner then what = (what and (what .. "  ") or "") .. "|cffa0a0a0" .. owner .. "|r" end
+    local fee = e.kind == "sale" and e.cut or e.kind ~= "sale" and e.deposit or nil
+    local amount = ProfitAmount(e)
+    local cells = row.cells
+    row.entry = e
+    cells[1]:SetText(date(byDay and "%H:%M" or "%m-%d %H:%M", e.time))
+    cells[2]:SetText(KIND_TEXT[e.kind] or e.kind)
+    cells[3]:SetText(what or DASH)
+    cells[4]:SetText(CountText(count))
+    cells[5]:SetText(e.price and ns.Money(e.price / count) or DASH)
+    cells[6]:SetText(fee and ns.Money(fee) or DASH)
+    cells[7]:SetText(amount and SignedMoney(amount) or DASH)
+    row:Show()
+end
+
+local function FillCells(cells, g)
+    cells[2]:SetText(CountText(g.bought))
+    cells[3]:SetText(MoneyText(g.bought, g.spent))
+    cells[4]:SetText(CountText(g.sold))
+    cells[5]:SetText(MoneyText(g.sold, g.earned))
+    cells[6]:SetText((g.spent == 0 and g.earned == 0 and g.lost == 0) and DASH or SignedMoney(g.profit))
+end
+
+-------------------------------------------------------------------------------
+-- Refresh
+-------------------------------------------------------------------------------
+
+local function UpdateButtons()
+    local s = Settings()
+    for _, b in ipairs(periodButtons) do
+        if b.key == s.period then b:LockHighlight() else b:UnlockHighlight() end
+    end
+    for _, b in ipairs(viewButtons) do
+        if b.key == s.view then b:LockHighlight() else b:UnlockHighlight() end
+    end
+    allCharsCheck:SetChecked(s.allChars and true or false)
+    categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
+    categoryButton.clear:SetShown(category ~= nil)
+    for _, h in ipairs(headerButtons) do
+        local text = h.text
+        if h.sort == "item" and s.view == "day" then text = "Day" end
+        if h.sort == s.sort then text = text .. (s.desc and " |cffffd100v|r" or " |cffffd100^|r") end
+        h.label:SetText(text)
+    end
+end
+
+-- The fees and sell-through line; for one item also its average prices.
+local function StatsText(g, averages)
+    local parts = {}
+    if averages and g.bought > 0 then parts[#parts + 1] = "Average paid " .. ns.Money(g.spent / g.bought) end
+    if averages and g.ahSold > 0 then parts[#parts + 1] = "Average sale " .. ns.Money(g.gross / g.ahSold) end
+    parts[#parts + 1] = "Auction house cut " .. ns.Money(g.cut)
+    parts[#parts + 1] = "Deposits lost " .. ns.Money(g.lost)
+    local rate = SellThrough(g.ahSold, g.cancelled, g.expired)
+    if rate then parts[#parts + 1] = format("Sell-through %d%%", rate) end
+    return table.concat(parts, "    ")
+end
+
+-- The ingredients behind the crafting cost shown in the transactions screen's bar.
+local function ShowCraftTooltip(self)
+    local craft = self.craft
+    if not craft then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+    GameTooltip:SetText("Crafting cost")
+    for _, part in ipairs(craft.parts) do
+        local name, link = ns.ItemInfo(part.itemID)
+        local left = (link or name or ("item " .. part.itemID)) .. (part.count > 1 and (" x" .. part.count) or "")
+        local right = part.unit and ns.Money(part.unit * part.count) or "|cffa0a0a0no purchases|r"
+        if part.crafted then right = "|cffa0a0a0crafted|r  " .. right end
+        if part.vendor then right = "|cffa0a0a0vendor price|r  " .. right end
+        if part.older then right = "|cffa0a0a0older price|r  " .. right end
+        GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 1, 1)
+    end
+    if craft.max > 1 then
+        AddStat("Makes", craft.min == craft.max and tostring(craft.min) or (craft.min .. "-" .. craft.max))
+        if craft.unknown == 0 then AddStat("Each", ns.Money(craft.unit)) end
+    end
+    GameTooltip:AddLine(format("Average purchase prices, last %d days", ns.CRAFT_PRICE_DAYS), GREY, GREY, GREY)
+    GameTooltip:Show()
+end
+
+local function UpdateCraft(group)
+    local craft = not detail.mixed and ns.CraftCost(detail.itemID) or nil
+    local box = detailBar.craft
+    box.craft = craft
+    box:SetShown(craft ~= nil)
+    if not craft then return end
+    local cost, margin = CraftTexts(group, craft)
+    box.text:SetText("|cffa0a0a0Crafting cost|r " .. cost .. (margin and ("    |cffa0a0a0Margin|r " .. margin) or ""))
+    box:SetWidth(max(1, box.text:GetStringWidth()))
+end
+
+-- The transactions of the clicked item or day, newest first. The group is rebuilt on every refresh,
+-- so new entries show up and the period buttons apply.
+local function RefreshDetail(groups, byDay)
+    local group
+    for _, g in ipairs(groups) do
+        if g.key == detail.key then group = g break end
+    end
+    group = group or NewGroup(detail.key, detail.name)
+    detail.link = group.link or detail.link
+    detail.itemID = group.itemID or detail.itemID
+
+    local filtered = byDay and (searchText ~= "" or category)
+    detailBar.icon:SetShown(not byDay)
+    if not byDay then detailBar.icon:SetTexture(Icon(detail)) end
+    detailBar.title:SetPoint("LEFT", detailBar.back, "RIGHT", byDay and 12 or 40, 0)
+    detailBar.title:SetText((detail.link or detail.name)
+        .. (filtered and "  |cffa0a0a0(filtered)|r" or ""))
+    for c, label in ipairs(detailHeaders) do
+        label:SetText(detail.mixed and DETAIL_COLUMNS[c].mixedText or DETAIL_COLUMNS[c].text)
+    end
+
+    local n = #group.entries
+    for i = 1, n do
+        FillDetailRow(detailRows[i] or CreateDetailRow(i), group.entries[n - i + 1], byDay, detail.mixed)
+    end
+    for i = n + 1, #detailRows do
+        detailRows[i]:Hide()
+        detailRows[i].entry = nil
+    end
+    detailContent:SetHeight(max(1, n * ROW_HEIGHT))
+    emptyText:SetText("Nothing recorded in this period.")
+    emptyText:SetShown(n == 0)
+    detailTotals.cells[7]:SetText(SignedMoney(group.profit or 0))
+    UpdateCraft(group)
+    statsLine:SetText(StatsText(group, not detail.mixed))
+end
+
+Refresh = function()
+    if not (frame and frame:IsShown() and ns.char) then return end
+    local s = Settings()
+    local byDay = s.view == "day"
+    local groups = BuildGroups(PeriodStart(s.period), s.view, s.allChars)
+    for _, part in ipairs(listParts) do part:SetShown(not detail) end
+    for _, part in ipairs(detailParts) do part:SetShown(detail ~= nil) end
+    UpdateButtons()
+    if detail then
+        RefreshDetail(groups, byDay)
+        return
+    end
+    SortGroups(groups, s.sort, s.desc)
+
+    local sum = NewGroup("total", "Total")
+    for i, g in ipairs(groups) do
+        for _, field in ipairs({ "bought", "spent", "sold", "earned", "ahSold", "cut", "lost", "cancelled", "expired" }) do
+            sum[field] = sum[field] + g[field]
+        end
+        local row = rows[i] or CreateRow(i)
+        row.group = g
+        row.icon:SetShown(not byDay)
+        if not byDay then row.icon:SetTexture(Icon(g)) end
+        row.cells[1]:SetText(g.link or g.name)
+        FillCells(row.cells, g)
+        row:Show()
+    end
+    for i = #groups + 1, #rows do
+        rows[i]:Hide()
+        rows[i].group = nil
+    end
+    content:SetHeight(max(1, #groups * ROW_HEIGHT))
+    emptyText:SetText((searchText ~= "" or category) and "Nothing matches the filter in this period."
+        or "Nothing recorded in this period.")
+    emptyText:SetShown(#groups == 0)
+
+    -- Totals row, in the same columns as the rows; profit has deposits lost taken out.
+    sum.profit = sum.earned - sum.spent - sum.lost
+    totals.cells[1]:SetText("|cffffd100Total|r")
+    FillCells(totals.cells, sum)
+
+    statsLine:SetText(StatsText(sum))
+end
+ns.RefreshWindow = Refresh
+
+-------------------------------------------------------------------------------
+-- Frame
+-------------------------------------------------------------------------------
+
+local function SavePosition()
+    local point, _, relativePoint, x, y = frame:GetPoint()
+    Settings().position = { point, relativePoint, x, y }
+end
+
+local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoint, x, y)
+    local prev
+    for _, item in ipairs(list) do
+        local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        b:SetSize(72, 22)
+        if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint(anchorPoint, anchor, anchorPoint, x, y) end
+        b:SetText(item.text)
+        b.key = item.key
+        b:SetScript("OnClick", function()
+            -- Switching views leaves the transactions screen; so does the period for a single day.
+            if settingKey == "view" or Settings().view == "day" then detail = nil end
+            Settings()[settingKey] = item.key
+            Refresh()
+        end)
+        buttons[#buttons + 1] = b
+        prev = b
+    end
+    return prev
+end
+
+local function FilterChanged()
+    scroll:SetVerticalScroll(0)
+    Refresh()
+end
+
+-- The category menu. Its parent is a screen-wide button, so a click anywhere else closes it.
+local MENU_ROW, MENU_WIDTH = 18, 190
+
+-- Grey fill (0-1) with the tooltip's rounded border. The frame needs BackdropTemplate.
+local function SetRoundedBackdrop(f, grey)
+    f:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    f:SetBackdropColor(grey, grey, grey, 1)
+    f:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+end
+
+local function CreateCategoryMenu()
+    local closer = CreateFrame("Button", nil, frame)
+    closer:SetAllPoints(UIParent)
+    closer:SetFrameStrata("DIALOG")
+    closer:RegisterForClicks("AnyUp")
+    closer:SetScript("OnClick", closer.Hide)
+    closer:Hide()
+
+    local menu = CreateFrame("Frame", nil, closer, "BackdropTemplate")
+    menu:SetFrameLevel(closer:GetFrameLevel() + 5)
+    menu:SetPoint("TOPLEFT", categoryButton, "BOTTOMLEFT", 0, -2)
+    menu:SetClampedToScreen(true)
+    menu:EnableMouse(true)
+    SetRoundedBackdrop(menu, 0.05)
+
+    closer.menu, closer.buttons = menu, {}
+    return closer
+end
+
+local function ToggleCategoryMenu()
+    if categoryMenu:IsShown() then
+        categoryMenu:Hide()
+        return
+    end
+    local s = Settings()
+    local options = CategoryOptions(PeriodStart(s.period), s.allChars)
+    local menu, buttons = categoryMenu.menu, categoryMenu.buttons
+    for i, option in ipairs(options) do
+        local b = buttons[i]
+        if not b then
+            b = CreateFrame("Button", nil, menu)
+            b:SetSize(MENU_WIDTH - 8, MENU_ROW)
+            b:SetPoint("TOPLEFT", 4, -4 - (i - 1) * MENU_ROW)
+            local highlight = b:CreateTexture(nil, "HIGHLIGHT")
+            highlight:SetAllPoints()
+            highlight:SetColorTexture(1, 1, 1, 0.15)
+            b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            b.label:SetJustifyH("LEFT")
+            b.label:SetWordWrap(false)
+            b:SetScript("OnClick", function(self)
+                category = not self.option.all and self.option or nil
+                categoryMenu:Hide()
+                FilterChanged()
+            end)
+            buttons[i] = b
+        end
+        b.option = option
+        b.label:ClearAllPoints()
+        b.label:SetPoint("LEFT", option.indent and 18 or 4, 0)
+        b.label:SetPoint("RIGHT", -4, 0)
+        local selected
+        if category then
+            selected = option.class == category.class and option.subclass == category.subclass
+        else
+            selected = option.all
+        end
+        b.label:SetText(selected and ("|cffffd100" .. option.text .. "|r") or option.text)
+        b:Show()
+    end
+    for i = #options + 1, #buttons do buttons[i]:Hide() end
+    menu:SetSize(MENU_WIDTH, #options * MENU_ROW + 8)
+    categoryMenu:Show()
+end
+
+local function CreateScrollList(headerY)
+    local list = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
+    list:SetPoint("TOPLEFT", 12, headerY - 22)
+    list:SetPoint("BOTTOMRIGHT", -32, 60)
+    local child = CreateFrame("Frame", nil, list)
+    child:SetSize(WIDTH - 46, 1)
+    list:SetScrollChild(child)
+    return list, child
+end
+
+-- A totals row under a divider: same width and column positions as the rows above it.
+local function CreateTotals(columns)
+    local row = CreateFrame("Frame", nil, frame)
+    row:SetPoint("BOTTOMLEFT", 12, 32)
+    row:SetSize(WIDTH - 46, ROW_HEIGHT)
+    local divider = row:CreateTexture(nil, "ARTWORK")
+    divider:SetColorTexture(1, 1, 1, 0.2)
+    divider:SetHeight(1)
+    divider:SetPoint("BOTTOMLEFT", row, "TOPLEFT", 0, 2)
+    divider:SetPoint("BOTTOMRIGHT", row, "TOPRIGHT", 0, 2)
+    row.cells = CreateCells(row, columns)
+    return row
+end
+
+local function CreateFilters(y)
+    local search = CreateFrame("EditBox", "LedgerSearchBox", frame, "SearchBoxTemplate")
+    search:SetSize(220, 22)
+    search:SetPoint("TOPLEFT", 18, y)
+    search:SetAutoFocus(false)
+    search:HookScript("OnTextChanged", function(self)
+        local text = strtrim(self:GetText() or ""):lower()
+        if text == searchText then return end
+        searchText = text
+        FilterChanged()
+    end)
+
+    -- A flat grey button: "Filter", or "Filter: <category>" with an x that clears it.
+    categoryButton = CreateFrame("Button", nil, frame, "BackdropTemplate")
+    categoryButton:SetSize(MENU_WIDTH, 24)
+    categoryButton:SetPoint("LEFT", search, "RIGHT", 10, 0)
+    SetRoundedBackdrop(categoryButton, 0.2)
+    categoryButton:SetScript("OnEnter", function(self) self:SetBackdropColor(0.3, 0.3, 0.3, 1) end)
+    categoryButton:SetScript("OnLeave", function(self) self:SetBackdropColor(0.2, 0.2, 0.2, 1) end)
+    local label = categoryButton:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    label:SetPoint("LEFT", 8, 0)
+    label:SetPoint("RIGHT", -24, 0)
+    label:SetJustifyH("LEFT")
+    label:SetWordWrap(false)
+    categoryButton.label = label
+
+    local clear = CreateFrame("Button", nil, categoryButton)
+    clear:SetSize(18, 18)
+    clear:SetPoint("RIGHT", -3, 0)
+    local cross = clear:CreateTexture(nil, "ARTWORK")
+    cross:SetAllPoints()
+    cross:SetTexture("Interface\\FriendsFrame\\ClearBroadcastIcon")
+    cross:SetAlpha(0.6)
+    clear:SetScript("OnEnter", function() cross:SetAlpha(1) end)
+    clear:SetScript("OnLeave", function() cross:SetAlpha(0.6) end)
+    clear:SetScript("OnClick", function()
+        category = nil
+        FilterChanged()
+    end)
+    clear:Hide()
+    categoryButton.clear = clear
+
+    categoryMenu = CreateCategoryMenu()
+    categoryButton:SetScript("OnClick", ToggleCategoryMenu)
+    listParts[#listParts + 1] = search
+    listParts[#listParts + 1] = categoryButton
+end
+
+-- The transactions screen: a bar with Back and the item (in place of the filters), its own headers,
+-- list and totals row. The list keeps its scroll position while this is open.
+local function CreateDetail(barY, headerY)
+    detailBar = CreateFrame("Frame", nil, frame)
+    detailBar:SetPoint("TOPLEFT", 12, barY)
+    detailBar:SetSize(WIDTH - 24, 24)
+    local back = CreateFrame("Button", nil, detailBar, "UIPanelButtonTemplate")
+    back:SetSize(72, 22)
+    back:SetPoint("LEFT")
+    back:SetText("Back")
+    back:SetScript("OnClick", CloseDetail)
+    detailBar.back = back
+    detailBar.icon = detailBar:CreateTexture(nil, "ARTWORK")
+    detailBar.icon:SetSize(22, 22)
+    detailBar.icon:SetPoint("LEFT", back, "RIGHT", 12, 0)
+    detailBar.title = detailBar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+
+    -- Crafting cost and margin at the right end; hovering lists the ingredients.
+    local craftBox = CreateFrame("Frame", nil, detailBar)
+    craftBox:SetSize(1, 22)
+    craftBox:SetPoint("RIGHT", -8, 0)
+    craftBox:EnableMouse(true)
+    craftBox.text = craftBox:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    craftBox.text:SetPoint("RIGHT")
+    craftBox:SetScript("OnEnter", ShowCraftTooltip)
+    craftBox:SetScript("OnLeave", GameTooltip_Hide)
+    craftBox:Hide()
+    detailBar.craft = craftBox
+
+    local headers = CreateFrame("Frame", nil, frame)
+    headers:SetPoint("TOPLEFT", 12, headerY)
+    headers:SetSize(WIDTH - 46, 18)
+    for c, col in ipairs(DETAIL_COLUMNS) do
+        local label = headers:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        label:SetPoint("LEFT", col.x, 0)
+        label:SetWidth(col.width)
+        label:SetJustifyH(col.justify)
+        label:SetWordWrap(false)
+        detailHeaders[c] = label
+    end
+
+    detailScroll, detailContent = CreateScrollList(headerY)
+    detailTotals = CreateTotals(DETAIL_COLUMNS)
+    detailTotals.cells[1]:SetText("|cffffd100Total|r")
+
+    for _, part in ipairs({ detailBar, headers, detailScroll, detailTotals }) do
+        detailParts[#detailParts + 1] = part
+    end
+end
+
+-- The modern window frame without its portrait, and the auction house's own grey artwork behind
+-- the list (a flat grey if the client doesn't have it).
+local LIST_ATLAS = "auctionhouse-background-index"
+
+local function StyleWindow(listTop)
+    if ButtonFrameTemplate_HidePortrait then ButtonFrameTemplate_HidePortrait(frame) end
+    if ButtonFrameTemplate_HideButtonBar then ButtonFrameTemplate_HideButtonBar(frame) end
+    if frame.SetTitle then frame:SetTitle("Ledger") end
+
+    local inset = frame.Inset or frame
+    if frame.Inset then
+        inset:ClearAllPoints()
+        inset:SetPoint("TOPLEFT", 8, listTop)
+        inset:SetPoint("BOTTOMRIGHT", -6, 6)
+        if inset.Bg then inset.Bg:Hide() end
+    end
+    local background = inset:CreateTexture(nil, "BACKGROUND", nil, 1)
+    background:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, listTop - 2)
+    background:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -8, 8)
+    if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(LIST_ATLAS) then
+        background:SetAtlas(LIST_ATLAS)
+    else
+        background:SetColorTexture(0.16, 0.16, 0.16, 1)
+    end
+end
+
+local function CreateWindow()
+    frame = CreateFrame("Frame", "LedgerFrame", UIParent, "ButtonFrameTemplate")
+    frame:SetSize(WIDTH, HEIGHT)
+    frame:SetFrameStrata("HIGH")
+    frame:SetClampedToScreen(true)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        SavePosition()
+    end)
+    local pos = Settings().position
+    if pos then
+        frame:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
+    else
+        frame:SetPoint("CENTER")
+    end
+    tinsert(UISpecialFrames, "LedgerFrame")  -- Escape closes it
+
+    CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", 12, -30)
+    local lastView = CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", 340, -30)
+
+    allCharsCheck = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+    allCharsCheck:SetSize(24, 24)
+    allCharsCheck:SetPoint("LEFT", lastView, "RIGHT", 16, 0)
+    local checkLabel = allCharsCheck:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    checkLabel:SetPoint("LEFT", allCharsCheck, "RIGHT", 2, 0)
+    checkLabel:SetText("All characters")
+    allCharsCheck:SetScript("OnClick", function(self)
+        Settings().allChars = self:GetChecked() and true or false
+        Refresh()
+    end)
+
+    CreateFilters(-58)
+
+    -- Column headers; clicking one sorts by it, clicking again reverses.
+    local headerY = -90
+    StyleWindow(headerY + 4)
+    for _, col in ipairs(COLUMNS) do
+        local h = CreateFrame("Button", nil, frame)
+        h:SetSize(col.width, 18)
+        h:SetPoint("TOPLEFT", 14 + col.x, headerY)
+        h.label = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        h.label:SetAllPoints()
+        h.label:SetJustifyH(col.justify)
+        h.text, h.sort = col.text, col.sort
+        h:SetScript("OnClick", function()
+            local s = Settings()
+            if s.sort == col.sort then
+                s.desc = not s.desc
+            else
+                s.sort = col.sort
+                s.desc = col.sort ~= "item"
+            end
+            Refresh()
+        end)
+        headerButtons[#headerButtons + 1] = h
+        listParts[#listParts + 1] = h
+    end
+
+    scroll, content = CreateScrollList(headerY)
+
+    emptyText = frame:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    emptyText:SetPoint("CENTER", scroll, "CENTER")
+    emptyText:SetText("Nothing recorded in this period.")
+
+    totals = CreateTotals(COLUMNS)
+    listParts[#listParts + 1] = scroll
+    listParts[#listParts + 1] = totals
+    CreateDetail(-57, headerY)
+
+    -- Fees and sell-through for the period.
+    statsLine = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    statsLine:SetPoint("BOTTOMLEFT", 12 + ICON_SIZE + 6, 14)
+    statsLine:SetTextColor(GREY, GREY, GREY)
+    statsLine:SetJustifyH("LEFT")
+
+    frame:SetScript("OnShow", Refresh)
+    frame:SetScript("OnHide", function()
+        categoryMenu:Hide()
+        detail = nil  -- the window always opens on the list
+    end)
+    frame:Hide()
+end
+
+function ns.ToggleWindow()
+    if not frame then CreateWindow() end
+    frame:SetShown(not frame:IsShown())
+end
