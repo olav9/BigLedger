@@ -57,7 +57,7 @@ local KIND_TEXT = {
     cancelled = "|cffa0a0a0Cancelled|r",
 }
 
-local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck
+local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck, craftedCheck
 local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
 local Refresh, ShowItem  -- defined below; the row and button handlers call them
 
@@ -97,6 +97,7 @@ local function Settings()
     s.view = s.view or "item"
     if s.desc == nil then s.desc = true end
     if s.followAuction == nil then s.followAuction = true end  -- show the item open at the auction house
+    if s.useAuctionator == nil then s.useAuctionator = true end  -- prices the player's history lacks
     -- popupAuction: also open the window for it (off unless ticked)
     return s
 end
@@ -689,6 +690,7 @@ local function UpdateButtons()
         if b.key == view then b:LockHighlight() else b:UnlockHighlight() end
     end
     allCharsCheck:SetChecked(s.allChars and true or false)
+    craftedCheck:SetChecked(s.craftedOnly and true or false)
     categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
     categoryButton.clear:SetShown(category ~= nil)
     for _, h in ipairs(headerButtons) do
@@ -729,10 +731,11 @@ local function ShowCraftTooltip(self)
             if part.crafted then right = "|cffa0a0a0crafted|r  " .. right end
             if part.vendor then right = "|cffa0a0a0vendor price|r  " .. right end
             if part.older then right = "|cffa0a0a0older price|r  " .. right end
+            if part.market then right = "|cffa0a0a0Auctionator|r  " .. right end
             GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 1, 1)
         end
         if w.craft.max > 1 or w.craft.measured then
-            AddStat("Makes", MakesText(w.craft))
+            AddStat("Yield", MakesText(w.craft))
             if w.craft.unknown == 0 then AddStat("Each", ns.Money(w.craft.unit)) end
         end
     end
@@ -798,6 +801,7 @@ Refresh = function()
     for _, part in ipairs(filterParts) do part:SetShown(filters) end
     for _, part in ipairs(listParts) do part:SetShown(ledger and not detail) end
     for _, part in ipairs(detailParts) do part:SetShown(ledger and detail ~= nil) end
+    craftedCheck:SetShown(crafting and filters)
     ns.CraftingTab.SetShown(crafting)
     optionsPage:SetShown(options)
     for i, t in ipairs(TABS) do
@@ -1197,7 +1201,8 @@ local function StyleWindow(listTop)
     end
 end
 
--- The options tab. needs: another option's key that must be on for this one to matter.
+-- The options tab. needs: another option's key that must be on for this one to matter. available: whether
+-- it can do anything, if that varies.
 local OPTIONS = {
     { header = "Auction house" },
     { key = "follow", text = "Show the item open at the auction house",
@@ -1206,6 +1211,11 @@ local OPTIONS = {
     { key = "popup", text = "Open the window automatically", needs = "follow",
         get = function() return Settings().popupAuction end,
         set = function(on) Settings().popupAuction = on end },
+    { header = "Crafting" },
+    { key = "auctionator", text = "Use Auctionator's prices for items I haven't bought or sold",
+        available = function() return ns.HasAuctionator() end,
+        get = function() return Settings().useAuctionator end,
+        set = function(on) Settings().useAuctionator = on end },
     { header = "Minimap" },
     { key = "minimap", text = "Show the minimap icon",
         get = function() return ns.IsMinimapButtonShown() end,
@@ -1241,7 +1251,8 @@ local function CreateOptions(top)
         for _, option in ipairs(OPTIONS) do
             local check = checks[option.key]
             if check then
-                local enabled = not option.needs or checks[option.needs]:GetChecked()
+                local enabled = (not option.needs or checks[option.needs]:GetChecked())
+                    and (not option.available or option.available())
                 check:SetChecked(option.get() and true or false)
                 check:SetEnabled(enabled and true or false)
                 check.label:SetFontObject(enabled and "GameFontHighlight" or "GameFontDisable")
@@ -1338,6 +1349,12 @@ local function CreateWindow()
     allCharsCheck = CreateCheck(frame, "All characters", function(on) Settings().allChars = on end)
     allCharsCheck:SetPoint("LEFT", lastView, "RIGHT", 16, 0)
     commonParts[#commonParts + 1] = allCharsCheck
+    -- Only on the crafting tab's list.
+    craftedCheck = CreateCheck(frame, "Crafted only", function(on)
+        Settings().craftedOnly = on
+        ns.CraftingTab.ScrollToTop()
+    end)
+    craftedCheck:SetPoint("LEFT", allCharsCheck.label, "RIGHT", 14, 0)
 
     CreateFilters(-58)
 

@@ -27,6 +27,5 @@ Anything left unexplained is recorded as "other", with the debug log showing wha
 
 ## Smaller items
 
-- Crafting tab: a Market column with Auctionator's latest scanned price (optional dependency), used for the margin, clearly marked, when there are no own sales. Check its price API on Forever first.
 - Test buying a non-stackable item (item buyout through `PlaceBid` + `AUCTION_HOUSE_PURCHASE_COMPLETED`); only commodity purchases are confirmed.
 - Packaging and CI like ManaMaster's (BigWigs packager, `check.sh`, `validate-package.sh`), once Ledger has a CurseForge project.

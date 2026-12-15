@@ -111,6 +111,19 @@ local function PurchasePrices(since)
 end
 ns.PurchasePrices = PurchasePrices
 
+function ns.HasAuctionator()
+    local api = Auctionator and Auctionator.API and Auctionator.API.v1
+    return api and api.GetAuctionPriceByItemID and true or false
+end
+
+-- The item's lowest auction price per unit at Auctionator's latest scan, or nil without Auctionator or a
+-- price, or with the option off. Only used where the player's own history has nothing.
+function ns.MarketPrice(itemID)
+    if not (itemID and ns.ui.Settings().useAuctionator and ns.HasAuctionator()) then return end
+    local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "Ledger", itemID)
+    if ok and type(price) == "number" and price > 0 then return price end
+end
+
 local yields  -- [recipeID] = { crafts, made } over every tracked craft, or nil when it has to be rebuilt
 
 -- Items per craft as measured, so bonus items (like the cooking talent's) count: the yield and the number of
@@ -151,7 +164,14 @@ local function CostOf(itemID, prices, visiting, only)
                 else
                     -- Never bought: what it costs to craft, if that's known.
                     local made = CostOf(reagent.id, prices, visiting)
-                    if made and made.unknown == 0 then part.unit, part.crafted = made.unit, true end
+                    if made and made.unknown == 0 then
+                        part.unit, part.crafted = made.unit, true
+                        result.market = result.market or made.market
+                    else
+                        part.unit = ns.MarketPrice(reagent.id)
+                        part.market = part.unit ~= nil
+                        result.market = result.market or part.market
+                    end
                 end
                 if part.unit then
                     result.total = result.total + part.unit * part.count
@@ -176,7 +196,8 @@ end
 -- What crafting one of the item costs at the prices paid since that time, or nil without a known recipe: { unit = copper each,
 -- total = copper per craft, min, max = items per craft by the recipe, yield = items per craft used for unit,
 -- measured = the number of tracked crafts behind yield (nil: from the recipe), unknown = ingredients without a price,
--- parts = { { itemID, count, unit, older, vendor, crafted }, ... }, recipeID }.
+-- parts = { { itemID, count, unit, older, vendor, crafted, market }, ... }, recipeID,
+-- market = whether an ingredient's price is from Auctionator }.
 -- prices: from ns.PurchasePrices(since), to reuse them for many items. only: the recipe to use.
 function ns.CraftCost(itemID, since, prices, only)
     if not (itemID and LedgerDB and LedgerDB.recipes and next(LedgerDB.recipes)) then return end
