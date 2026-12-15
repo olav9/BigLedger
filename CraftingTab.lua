@@ -263,6 +263,8 @@ local function CreateRecipeRow(i)
             ui.LinkInChat(select(2, ns.ItemInfo(self.itemID)))
         elseif IsControlKeyDown() then
             ns.OpenCraft(self.itemID)
+        else
+            ui.OpenIngredient(self.itemID, open)
         end
     end)
     recipeRows[i] = row
@@ -450,9 +452,11 @@ function CraftingTab.InRecipe()
     return open ~= nil
 end
 
--- Points the tab at the item's recipe page, or at the list without a known recipe. Doesn't refresh.
-function CraftingTab.ShowItem(itemID)
-    local item = itemID and ns.CraftedItems()[itemID] and itemID or nil
+-- Points the tab at the item's recipe page, else at that of fallback (may be nil), else at the list.
+-- Doesn't refresh.
+function CraftingTab.ShowItem(itemID, fallback)
+    local crafted = ns.CraftedItems()
+    local item = itemID and crafted[itemID] and itemID or fallback and crafted[fallback] and fallback or nil
     if item == open then return end  -- keeps its scroll position
     open = item
     recipePage.scroll:SetVerticalScroll(0)

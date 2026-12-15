@@ -58,12 +58,13 @@ local KIND_TEXT = {
 
 local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck
 local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
-local Refresh  -- defined below; the row handlers call it
+local Refresh, ShowItem  -- defined below; the row and button handlers call them
 
 -- The transactions screen: detail is the clicked row's { key, name, link, itemID, junk, mixed }, or nil
 -- for the list. An item opened from the auction house or the crafting tab has auction (its item key)
 -- instead of depending on the view. From the auction house it also has period, which applies on both tabs
--- instead of the saved one until a period button is clicked.
+-- instead of the saved one until a period button is clicked. from: the item whose recipe it was opened
+-- from as an ingredient, for Back.
 local detail, detailBar, detailScroll, detailContent, detailTotals
 local detailHeaders, detailRows = {}, {}
 local listParts, detailParts = {}, {}  -- the frames that only belong to one of the two screens
@@ -543,8 +544,19 @@ local function OpenDetail(g)
     Refresh()
 end
 
+-- An item key for an item without a suffix, as the auction house gives them.
+local function ItemKey(itemID)
+    return { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+end
+
+-- Back: to the list, or to the recipe the item was opened from.
 local function CloseDetail()
-    detail = nil
+    if detail and detail.from then
+        tab = "crafting"
+        ShowItem(ItemKey(detail.from), detail.period)
+    else
+        detail = nil
+    end
     GameTooltip:Hide()
     Refresh()
 end
@@ -1234,9 +1246,15 @@ local function CreateOptions(top)
 end
 
 -- The ledger and crafting tabs show the same item: detail decides, and the crafting tab follows with the
--- item's recipe, or its list if there's no item or no recipe for it.
+-- item's recipe. Without one it shows the recipe the item is an ingredient of, if it was opened from
+-- there, or else its list.
 local function SyncCrafting()
-    if tab == "crafting" then ns.CraftingTab.ShowItem(detail and not detail.mixed and detail.itemID or nil) end
+    if tab ~= "crafting" then return end
+    if detail and not detail.mixed then
+        ns.CraftingTab.ShowItem(detail.itemID, detail.from)
+    else
+        ns.CraftingTab.ShowItem(nil)
+    end
 end
 
 -- The tabs under the window. PanelTemplates_SetTab finds them by name.
@@ -1264,7 +1282,7 @@ local function AuctionKey(itemKey)
 end
 
 -- Points both tabs at an item, without refreshing. period is optional.
-local function ShowItem(itemKey, period)
+ShowItem = function(itemKey, period)
     detail = { key = AuctionKey(itemKey), name = "...", itemID = itemKey.itemID, auction = itemKey, period = period }
     detailScroll:SetVerticalScroll(0)
     SyncCrafting()
@@ -1275,8 +1293,17 @@ local function OnCraftingItem(itemID)
     if not itemID then
         detail = nil
     elseif not (detail and not detail.mixed and detail.itemID == itemID) then
-        ShowItem({ itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, detail and detail.period)
+        ShowItem(ItemKey(itemID), detail and detail.period)
     end
+end
+
+-- An ingredient was clicked on the recipe page of the item from: shows its transactions.
+local function OpenIngredient(itemID, from)
+    tab = "ledger"
+    ShowItem(ItemKey(itemID), detail and detail.period)
+    detail.from = from
+    GameTooltip:Hide()
+    Refresh()
 end
 
 local function CreateWindow()
@@ -1373,7 +1400,8 @@ end
 -- Shared with CraftingTab.lua.
 ns.ui = {
     WIDTH = WIDTH, ROW_HEIGHT = ROW_HEIGHT, ICON_SIZE = ICON_SIZE, DASH = DASH, CRAFT_DAYS = CRAFT_DAYS,
-    Settings = Settings, CurrentPeriod = CurrentPeriod, OnCraftingItem = OnCraftingItem, PeriodStart = PeriodStart, PeriodLabel = PeriodLabel,
+    Settings = Settings, CurrentPeriod = CurrentPeriod, OnCraftingItem = OnCraftingItem, OpenIngredient = OpenIngredient,
+    PeriodStart = PeriodStart, PeriodLabel = PeriodLabel,
     SourceEntries = SourceEntries, MatchesFilter = MatchesFilter, NewGroup = NewGroup, AddToGroup = AddToGroup,
     SellThrough = SellThrough, CraftWindows = CraftWindows,
     Icon = Icon, SignedMoney = SignedMoney, CountText = CountText, CostText = CostText, MakesText = MakesText, StatsText = StatsText,
