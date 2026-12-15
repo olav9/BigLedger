@@ -397,6 +397,12 @@ local function CostText(copper, craft)
     return craft.unknown < #craft.parts and (ns.Money(copper) .. " + " .. unknown) or unknown
 end
 
+-- Items per craft: measured, "1.49 (150 crafts)", or the recipe's own, "1-3".
+local function MakesText(craft)
+    if craft.measured then return format("%.2f  |cffa0a0a0(%d crafts)|r", craft.yield, craft.measured) end
+    return craft.min == craft.max and tostring(craft.min) or (craft.min .. "-" .. craft.max)
+end
+
 local function PeriodLabel(period)
     for _, p in ipairs(PERIODS) do
         if p.key == period then return p.long end
@@ -674,11 +680,14 @@ local function UpdateButtons()
     end
 end
 
--- The fees and sell-through line; for one item also its average prices.
+-- The fees and sell-through line; for one item also its auction house sales and average prices.
 local function StatsText(g, averages)
     local parts = {}
     if averages and g.bought > 0 then parts[#parts + 1] = "Average paid " .. ns.Money(g.spent / g.bought) end
-    if averages and g.ahSold > 0 then parts[#parts + 1] = "Average sale " .. ns.Money(g.gross / g.ahSold) end
+    if averages and g.ahSold > 0 then
+        parts[#parts + 1] = format("Sold %d for %s", g.ahSold, ns.Money(g.gross))  -- before the cut, which follows
+        parts[#parts + 1] = "Average sale " .. ns.Money(g.gross / g.ahSold)
+    end
     parts[#parts + 1] = "Auction house cut " .. ns.Money(g.cut)
     parts[#parts + 1] = "Deposits lost " .. ns.Money(g.lost)
     local rate = SellThrough(g.ahSold, g.cancelled, g.expired)
@@ -703,9 +712,8 @@ local function ShowCraftTooltip(self)
             if part.older then right = "|cffa0a0a0older price|r  " .. right end
             GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 1, 1)
         end
-        if w.craft.max > 1 then
-            AddStat("Makes", w.craft.min == w.craft.max and tostring(w.craft.min)
-                or (w.craft.min .. "-" .. w.craft.max))
+        if w.craft.max > 1 or w.craft.measured then
+            AddStat("Makes", MakesText(w.craft))
             if w.craft.unknown == 0 then AddStat("Each", ns.Money(w.craft.unit)) end
         end
     end
@@ -989,8 +997,8 @@ local function CreateScrollList(headerY, parent)
 end
 
 -- A totals row under a divider: same width and column positions as the rows above it.
-local function CreateTotals(columns)
-    local row = CreateFrame("Frame", nil, frame)
+local function CreateTotals(columns, parent)
+    local row = CreateFrame("Frame", nil, parent or frame)
     row:SetPoint("BOTTOMLEFT", 12, 32)
     row:SetSize(WIDTH - 46, ROW_HEIGHT)
     local divider = row:CreateTexture(nil, "ARTWORK")
@@ -1230,6 +1238,10 @@ local function CreateTabs()
         b:SetText(info.text)
         if prev then b:SetPoint("LEFT", prev, "RIGHT", 3, 0) else b:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 11, 2) end
         b:SetScript("OnClick", function()
+            -- From an item's transactions to its recipe, or to the list if it can't be crafted.
+            if info.key == "crafting" and tab == "ledger" and detail and not detail.mixed then
+                ns.CraftingTab.ShowItem(detail.itemID)
+            end
             tab = info.key
             Refresh()
         end)
@@ -1347,10 +1359,10 @@ ns.ui = {
     Settings = Settings, PeriodStart = PeriodStart, PeriodLabel = PeriodLabel,
     SourceEntries = SourceEntries, MatchesFilter = MatchesFilter, NewGroup = NewGroup, AddToGroup = AddToGroup,
     SellThrough = SellThrough, CraftWindows = CraftWindows,
-    Icon = Icon, SignedMoney = SignedMoney, CountText = CountText, CostText = CostText, StatsText = StatsText,
+    Icon = Icon, SignedMoney = SignedMoney, CountText = CountText, CostText = CostText, MakesText = MakesText, StatsText = StatsText,
     ShowCraftTooltip = ShowCraftTooltip, LinkInChat = LinkInChat,
     CreateCells = CreateCells, CreateRowFrame = CreateRowFrame, CreateScrollList = CreateScrollList,
-    CreateItemButton = CreateItemButton,
+    CreateTotals = CreateTotals, CreateItemButton = CreateItemButton,
 }
 
 function ns.ToggleWindow()

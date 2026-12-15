@@ -1,5 +1,5 @@
--- Estimated crafting cost from what the ingredients were bought for. Loaded after Ledger.lua; uses
--- ns.ItemIDFromLink and ns.Debug, and provides ns.CraftCost(itemID, since) for the window.
+-- Tracks what the player crafts, and estimates crafting cost from what the ingredients were bought for.
+-- Loaded after Ledger.lua; provides ns.CraftCost(itemID, since) and ns.CraftTotals(since, allChars).
 --
 -- Known recipes are saved account-wide (LedgerDB.recipes) when a profession window is open:
 -- [recipeID] = { item = outputItemID, min, max, reagents = { { id, count }, ... } }.
@@ -7,6 +7,9 @@
 
 local ADDON, ns = ...
 
+local CRAFT_GRACE = 5     -- seconds after a craft in which a reported item is its result
+local MERGE_WINDOW = 300  -- seconds: crafts of a recipe this close together share a record
+local MIN_CRAFTS = 10     -- tracked crafts needed before the measured yield replaces the recipe's
 local LEARN_DELAY = 0.5   -- seconds: merges the burst of updates when a profession opens
 
 local learned = {}        -- [recipeID] = true once saved this session
@@ -108,6 +111,28 @@ local function PurchasePrices(since)
 end
 ns.PurchasePrices = PurchasePrices
 
+local yields  -- [recipeID] = { crafts, made } over every tracked craft, or nil when it has to be rebuilt
+
+-- Items per craft as measured, so bonus items (like the cooking talent's) count: the yield and the number of
+-- crafts behind it, or nil with too few. Records that miss items are left out.
+local function MeasuredYield(recipeID)
+    if not yields then
+        yields = {}
+        for _, char in pairs(ns.EconomyCharacters()) do
+            for _, c in ipairs(char.crafts or {}) do
+                local known = LedgerDB.recipes[c.recipeID]
+                if known and c.made >= c.crafts * known.min then
+                    local y = yields[c.recipeID] or { crafts = 0, made = 0 }
+                    y.crafts, y.made = y.crafts + c.crafts, y.made + c.made
+                    yields[c.recipeID] = y
+                end
+            end
+        end
+    end
+    local y = yields[recipeID]
+    if y and y.crafts >= MIN_CRAFTS then return y.made / y.crafts, y.crafts end
+end
+
 -- The cheapest recipe for the item, preferring one whose ingredients all have a price.
 -- visiting holds the items being worked out, so recipes that make each other don't loop.
 -- only: a recipe ID, to use that one.
@@ -135,7 +160,9 @@ local function CostOf(itemID, prices, visiting, only)
                 end
                 result.parts[#result.parts + 1] = part
             end
-            result.unit = result.total / ((recipe.min + recipe.max) / 2)
+            local measured, crafts = MeasuredYield(recipeID)
+            result.yield, result.measured = measured or (recipe.min + recipe.max) / 2, crafts
+            result.unit = result.total / result.yield
             if not best or result.unknown < best.unknown
                 or (result.unknown == best.unknown and result.unit < best.unit) then
                 best = result
@@ -147,7 +174,8 @@ local function CostOf(itemID, prices, visiting, only)
 end
 
 -- What crafting one of the item costs at the prices paid since that time, or nil without a known recipe: { unit = copper each,
--- total = copper per craft, min, max = items per craft, unknown = ingredients without a price,
+-- total = copper per craft, min, max = items per craft by the recipe, yield = items per craft used for unit,
+-- measured = the number of tracked crafts behind yield (nil: from the recipe), unknown = ingredients without a price,
 -- parts = { { itemID, count, unit, older, vendor, crafted }, ... }, recipeID }.
 -- prices: from ns.PurchasePrices(since), to reuse them for many items. only: the recipe to use.
 function ns.CraftCost(itemID, since, prices, only)
@@ -187,11 +215,88 @@ function ns.OpenCraft(itemID)
 end
 
 -------------------------------------------------------------------------------
+-- Tracking crafts
+-------------------------------------------------------------------------------
+-- Saved per character in char.crafts, oldest first: { time, last, recipeID, itemID, crafts, made }.
+-- A craft is the recipe's own spell (recipe IDs are spell IDs) being cast. The game then reports what it
+-- made, bonus items included: once, or twice when the items land in two stacks.
+
+local function CraftRecipe(spellID)
+    if issecretvalue and issecretvalue(spellID) then return end
+    return ns.char and spellID and LedgerDB.recipes and LedgerDB.recipes[spellID]
+end
+
+local function AddCraft(recipeID)
+    local recipe = CraftRecipe(recipeID)
+    if not recipe then return end
+    local crafts = ns.char.crafts or {}
+    ns.char.crafts = crafts
+    local now, r = time(), crafts[#crafts]
+    if not (r and r.recipeID == recipeID and now - (r.last or r.time) <= MERGE_WINDOW
+        and date("%Y%j", r.time) == date("%Y%j", now)) then
+        r = { time = now, recipeID = recipeID, itemID = recipe.item, crafts = 0, made = 0 }
+        crafts[#crafts + 1] = r
+    end
+    r.last = now
+    r.crafts = r.crafts + 1
+    yields = nil
+end
+
+local function AddCraftResult(data)
+    local r = ns.char and ns.char.crafts and ns.char.crafts[#ns.char.crafts]
+    if not (r and type(data) == "table" and data.quantity) then return end
+    if issecretvalue and (issecretvalue(data.itemID) or issecretvalue(data.quantity)) then return end
+    if data.itemID ~= r.itemID or time() - r.last > CRAFT_GRACE then
+        ns.Debug("craft result without a craft", data.itemID, "x" .. data.quantity)
+        return
+    end
+    r.made = r.made + data.quantity
+    yields = nil
+    ns.Debug("craft", r.recipeID, "item", r.itemID, "x" .. data.quantity, "crafts", r.crafts, "made", r.made)
+    if ns.RefreshWindow then ns.RefreshWindow() end
+end
+
+-- [itemID] = { crafts, made } since then, for this character or all on the same auction house.
+function ns.CraftTotals(since, allChars)
+    local totals = {}
+    for _, char in pairs(allChars and ns.EconomyCharacters() or { ns.char }) do
+        for _, c in ipairs(char.crafts or {}) do
+            if c.time >= since then
+                local t = totals[c.itemID] or { crafts = 0, made = 0 }
+                t.crafts, t.made = t.crafts + c.crafts, t.made + c.made
+                totals[c.itemID] = t
+            end
+        end
+    end
+    return totals
+end
+
+-------------------------------------------------------------------------------
 -- Events
 -------------------------------------------------------------------------------
 
+local craftHandlers = {
+    UNIT_SPELLCAST_SUCCEEDED = function(_, _, spellID) AddCraft(spellID) end,
+    TRADE_SKILL_ITEM_CRAFTED_RESULT = AddCraftResult,
+}
+
 local frame = CreateFrame("Frame")
-frame:SetScript("OnEvent", LearnSoon)
+frame:SetScript("OnEvent", function(_, event, ...)
+    local handler = craftHandlers[event]
+    if not handler then
+        LearnSoon()
+        return
+    end
+    local ok, err = pcall(handler, ...)
+    if not ok then ns.Debug("error in", event, err) end
+end)
+for event in pairs(craftHandlers) do
+    if event:find("^UNIT_") then
+        pcall(frame.RegisterUnitEvent, frame, event, "player")
+    else
+        pcall(frame.RegisterEvent, frame, event)
+    end
+end
 for _, event in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "NEW_RECIPE_LEARNED" }) do
     pcall(frame.RegisterEvent, frame, event)
 end

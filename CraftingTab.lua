@@ -12,13 +12,23 @@ local QUESTION_NAME = "item %d"  -- until the item's name is loaded
 
 -- x offset inside the row, width, justification, sort key (as in LedgerWindow.lua)
 local COLUMNS = {
-    { text = "Item", x = 0, width = 215, justify = "LEFT", sort = "item", icon = true },
-    { text = "Cost", x = 220, width = 125, justify = "RIGHT", sort = "cost" },
-    { text = "Avg sale", x = 350, width = 120, justify = "RIGHT", sort = "sale" },
-    { text = "Margin", x = 475, width = 120, justify = "RIGHT", sort = "margin" },
-    { text = "%", x = 600, width = 50, justify = "RIGHT", sort = "percent" },
-    { text = "Sold", x = 655, width = 50, justify = "RIGHT", sort = "sold" },
-    { text = "Sell-through", x = 710, width = 95, justify = "RIGHT", sort = "rate" },
+    { text = "Item", x = 0, width = 160, justify = "LEFT", sort = "item", icon = true },
+    { text = "Crafted", x = 162, width = 58, justify = "RIGHT", sort = "made" },
+    { text = "Cost", x = 222, width = 102, justify = "RIGHT", sort = "cost" },
+    { text = "Avg sale", x = 326, width = 102, justify = "RIGHT", sort = "sale" },
+    { text = "Margin", x = 430, width = 106, justify = "RIGHT", sort = "margin" },
+    { text = "%", x = 538, width = 42, justify = "RIGHT", sort = "percent" },
+    { text = "Sold", x = 582, width = 42, justify = "RIGHT", sort = "sold" },
+    { text = "Sales", x = 626, width = 118, justify = "RIGHT", sort = "sales" },
+    { text = "Sold %", x = 746, width = 60, justify = "RIGHT", sort = "rate" },  -- sell-through
+}
+
+-- The totals row: sums for the period, so not in the list's columns, which are per item.
+local TOTAL_COLUMNS = {
+    { x = 6, width = 120, justify = "LEFT" },
+    { x = 130, width = 245, justify = "LEFT" },
+    { x = 380, width = 200, justify = "LEFT" },
+    { x = 585, width = 220, justify = "RIGHT" },
 }
 
 -- The recipe page. The texts of Total and Last 30 days are set on refresh.
@@ -67,12 +77,18 @@ local function ItemGroups(since, wanted)
 end
 
 -- An item's numbers. Without sales or with an ingredient without a price there's no margin.
-local function Numbers(g, craft)
-    local n = { group = g, craft = craft, sold = g.sold }
+-- made: { crafts, made } from ns.CraftTotals, or nil.
+local function Numbers(g, craft, made)
+    local n = { group = g, craft = craft, sold = g.sold, crafts = made and made.crafts or 0, made = made and made.made or 0 }
+    if craft.unknown == 0 then n.used = craft.total * n.crafts end  -- ingredients
     if craft.unknown == 0 then n.cost = craft.unit end
-    if g.ahSold > 0 then n.sale = g.ahEarned / g.ahSold end
+    if g.ahSold > 0 then
+        n.sales = g.ahEarned  -- total, after the cut
+        n.sale = n.sales / g.ahSold
+    end
     if n.cost and n.sale then
         n.margin = n.sale - n.cost
+        n.profit = g.ahEarned - n.cost * g.ahSold
         if n.cost > 0 then n.percent = n.margin / n.cost * 100 end
     end
     n.rate = ui.SellThrough(g.ahSold, g.cancelled, g.expired)
@@ -92,12 +108,13 @@ local function BuildList(since)
     local crafted = ns.CraftedItems()
     local groups = ItemGroups(since, crafted)
     local prices = ns.PurchasePrices(since)
+    local made = ns.CraftTotals(since, ui.Settings().allChars)
     local result = {}
     for itemID in pairs(crafted) do
         local craft = ui.MatchesFilter({ itemID = itemID }) and ns.CraftCost(itemID, since, prices)
         if craft then
             local name, link = NameAndLink(itemID)
-            local n = Numbers(groups[itemID] or ui.NewGroup(name, name), craft)
+            local n = Numbers(groups[itemID] or ui.NewGroup(name, name), craft, made[itemID])
             n.itemID, n.name, n.link, n.item = itemID, name, link, name:lower()
             result[#result + 1] = n
         end
@@ -163,6 +180,25 @@ local function CreateRow(i)
     return row
 end
 
+-- The totals row, over the listed items. Returns a note about what's missing from it, or nil.
+local function UpdateTotals(items)
+    local made, used, sales, profit, missing = 0, 0, 0, 0, 0
+    for _, n in ipairs(items) do
+        made = made + n.made
+        used = used + (n.used or 0)
+        sales = sales + n.group.ahEarned
+        profit = profit + (n.profit or 0)
+        if not n.cost and (n.crafts > 0 or n.group.ahSold > 0) then missing = missing + 1 end
+    end
+    local function Label(text) return "|cffffd100" .. text .. "|r  " end
+    local cells = list.totals.cells
+    cells[1]:SetText(Label("Crafted") .. made)
+    cells[2]:SetText(Label("Ingredients used") .. ns.Money(used))
+    cells[3]:SetText(Label("Sales") .. ns.Money(sales))
+    cells[4]:SetText(Label("Profit on sales") .. ui.SignedMoney(profit))
+    if missing > 0 then return format("%d without a known cost, not in ingredients or profit", missing) end
+end
+
 local function RefreshList()
     local s = Sort()
     local items = BuildList(ui.PeriodStart(s.period))
@@ -177,12 +213,14 @@ local function RefreshList()
         row.item = n
         row.icon:SetTexture(ui.Icon(n))
         cells[1]:SetText(n.link or n.name)
-        cells[2]:SetText(n.cost and ns.Money(n.cost) or format("|cffa0a0a0%d unknown|r", n.craft.unknown))
-        cells[3]:SetText(n.sale and ns.Money(n.sale) or ui.DASH)
-        cells[4]:SetText(n.margin and ui.SignedMoney(n.margin) or ui.DASH)
-        cells[5]:SetText(PercentText(n.percent))
-        cells[6]:SetText(ui.CountText(n.sold))
-        cells[7]:SetText(PercentText(n.rate))
+        cells[2]:SetText(ui.CountText(n.made))
+        cells[3]:SetText(n.cost and ns.Money(n.cost) or format("|cffa0a0a0%d unknown|r", n.craft.unknown))
+        cells[4]:SetText(n.sale and ns.Money(n.sale) or ui.DASH)
+        cells[5]:SetText(n.margin and ui.SignedMoney(n.margin) or ui.DASH)
+        cells[6]:SetText(PercentText(n.percent))
+        cells[7]:SetText(ui.CountText(n.sold))
+        cells[8]:SetText(n.sales and ns.Money(n.sales) or ui.DASH)
+        cells[9]:SetText(PercentText(n.rate))
         row:Show()
     end
     for i = #items + 1, #rows do
@@ -196,7 +234,8 @@ local function RefreshList()
         empty = next(ns.CraftedItems()) and "Nothing matches the filter."
             or "No recipes yet. They're added when you open a profession window."
     end
-    return empty, format("%d craftable items", #items)
+    local note = UpdateTotals(items)
+    return empty, format("%d craftable items", #items) .. (note and ("    " .. note) or "")
 end
 
 -------------------------------------------------------------------------------
@@ -250,8 +289,11 @@ local function RefreshRecipe()
     local craft30 = ns.CraftCost(open, since30, nil, craft.recipeID)
     local name, link = NameAndLink(open)
     local wanted = { [open] = true }
-    local now = Numbers(ItemGroups(since, wanted)[open] or ui.NewGroup(name, name), craft)
-    local last = Numbers(ItemGroups(since30, wanted)[open] or ui.NewGroup(name, name), craft30)
+    local allChars = ui.Settings().allChars
+    local now = Numbers(ItemGroups(since, wanted)[open] or ui.NewGroup(name, name), craft,
+        ns.CraftTotals(since, allChars)[open])
+    local last = Numbers(ItemGroups(since30, wanted)[open] or ui.NewGroup(name, name), craft30,
+        ns.CraftTotals(since30, allChars)[open])
 
     recipePage.icon:SetTexture(ui.Icon({ itemID = open }))
     recipePage.title:SetText(link or name)
@@ -281,14 +323,27 @@ local function RefreshRecipe()
     local function Sale(n) return n.sale and ns.Money(n.sale) or ui.DASH end
     local function Margin(n) return n.margin and ui.SignedMoney(n.margin) or ui.DASH end
     AddSummary("One craft", ui.CostText(craft.total, craft), ui.CostText(craft30.total, craft30))
-    if craft.max > 1 then
-        local makes = craft.min == craft.max and tostring(craft.min) or (craft.min .. "-" .. craft.max)
+    if craft.max > 1 or craft.measured then
+        local makes = ui.MakesText(craft)
         AddSummary("Makes", makes, makes)
         AddSummary("Cost each", ui.CostText(craft.unit, craft), ui.CostText(craft30.unit, craft30))
     end
     AddSummary("Avg sale, after the cut", Sale(now), Sale(last))
     AddSummary("Margin each", Margin(now), Margin(last))
     AddSummary("Margin %", PercentText(now.percent), PercentText(last.percent))
+    AddRow(nil)
+    local function Crafted(n)
+        return n.crafts > 0 and format("%d  |cffa0a0a0(%d crafts)|r", n.made, n.crafts) or ui.DASH
+    end
+    local function Used(n) return n.crafts > 0 and n.used and ns.Money(n.used) or ui.DASH end
+    local function Profit(n) return n.profit and ui.SignedMoney(n.profit) or ui.DASH end
+    AddSummary("Crafted", Crafted(now), Crafted(last))
+    AddSummary("Ingredients used", Used(now), Used(last))
+    local function Sold(n) return n.group.ahSold > 0 and tostring(n.group.ahSold) or ui.DASH end
+    local function Sales(n) return n.sales and ns.Money(n.sales) or ui.DASH end
+    AddSummary("Sold", Sold(now), Sold(last))
+    AddSummary("Sales, after the cut", Sales(now), Sales(last))
+    AddSummary("Profit on sales", Profit(now), Profit(last))
 
     for i = count + 1, #recipeRows do
         recipeRows[i]:Hide()
@@ -332,6 +387,7 @@ local function CreateList(headerY)
         headerButtons[#headerButtons + 1] = h
     end
     list.scroll, list.content = ui.CreateScrollList(headerY, list)
+    list.totals = ui.CreateTotals(TOTAL_COLUMNS, list)
 end
 
 local function CreateRecipePage(barY, headerY)
@@ -390,6 +446,12 @@ end
 -- Whether a recipe page is open, which has no filters.
 function CraftingTab.InRecipe()
     return open ~= nil
+end
+
+-- Points the tab at the item's recipe page, or at the list without a known recipe. Doesn't refresh.
+function CraftingTab.ShowItem(itemID)
+    open = itemID and ns.CraftedItems()[itemID] and itemID or nil
+    recipePage.scroll:SetVerticalScroll(0)
 end
 
 function CraftingTab.Reset()
