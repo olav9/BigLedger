@@ -1,5 +1,5 @@
 -- Estimated crafting cost from what the ingredients were bought for. Loaded after Ledger.lua; uses
--- ns.ItemIDFromLink and ns.Debug, and provides ns.CraftCost(itemID) for the window.
+-- ns.ItemIDFromLink and ns.Debug, and provides ns.CraftCost(itemID, since) for the window.
 --
 -- Known recipes are saved account-wide (LedgerDB.recipes) when a profession window is open:
 -- [recipeID] = { item = outputItemID, min, max, reagents = { { id, count }, ... } }.
@@ -7,7 +7,6 @@
 
 local ADDON, ns = ...
 
-local PRICE_DAYS = 30     -- average purchases this recent; older ones only as a fallback
 local LEARN_DELAY = 0.5   -- seconds: merges the burst of updates when a profession opens
 
 local learned = {}        -- [recipeID] = true once saved this session
@@ -83,10 +82,9 @@ end
 -- Cost
 -------------------------------------------------------------------------------
 
--- [itemID] = { unit = price per unit, vendor or older = true }: purchases in the last PRICE_DAYS by every
+-- [itemID] = { unit = price per unit, vendor or older = true }: the average of purchases since then by every
 -- character on the same auction house, else a vendor's current price, else the latest older purchase.
-local function PurchasePrices()
-    local since = time() - PRICE_DAYS * 86400
+local function PurchasePrices(since)
     local recent, older, prices = {}, {}, {}
     for _, char in pairs(ns.EconomyCharacters()) do
         for _, e in ipairs(char.entries or {}) do
@@ -146,14 +144,37 @@ local function CostOf(itemID, prices, visiting)
     return best
 end
 
--- What crafting one of the item costs, or nil without a known recipe: { unit = copper each,
+-- What crafting one of the item costs at the prices paid since that time, or nil without a known recipe: { unit = copper each,
 -- total = copper per craft, min, max = items per craft, unknown = ingredients without a price,
 -- parts = { { itemID, count, unit, older, vendor, crafted }, ... } }.
-function ns.CraftCost(itemID)
+function ns.CraftCost(itemID, since)
     if not (itemID and LedgerDB and LedgerDB.recipes and next(LedgerDB.recipes)) then return end
-    return CostOf(itemID, PurchasePrices(), {})
+    return CostOf(itemID, PurchasePrices(since), {})
 end
-ns.CRAFT_PRICE_DAYS = PRICE_DAYS
+
+-- Opens the profession window on the item's recipe. Returns false if no recipe for it is known at all.
+-- Recipes are saved account-wide, so it may be another character's: then it only says so.
+function ns.OpenCraft(itemID)
+    local found, best, bestLearned = false, nil, false
+    for recipeID, recipe in pairs(itemID and LedgerDB.recipes or {}) do
+        if recipe.item == itemID then
+            found = true
+            local ok, mine = pcall(C_TradeSkillUI.IsRecipeProfessionLearned, recipeID)
+            if ok and mine then
+                local ok2, info = pcall(C_TradeSkillUI.GetRecipeInfo, recipeID)
+                local known = ok2 and info and info.learned or false
+                if not best or (known and not bestLearned) then best, bestLearned = recipeID, known end
+            end
+        end
+    end
+    if best then
+        local ok, err = pcall(C_TradeSkillUI.OpenRecipe, best)
+        ns.Debug("open recipe", best, "learned", bestLearned, ok and "" or err)
+    elseif found then
+        ns.Print("this character doesn't have the profession to craft that.")
+    end
+    return found
+end
 
 -------------------------------------------------------------------------------
 -- Events

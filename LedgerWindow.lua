@@ -14,11 +14,13 @@ local TOOLTIP_MAX = 15
 local DASH = "|cff606060-|r"
 
 local PERIODS = {
-    { key = "today", text = "Today" },
-    { key = "week", text = "Week" },
-    { key = "month", text = "Month" },
-    { key = "all", text = "All" },
+    { key = "today", text = "Today", long = "Today" },
+    { key = "week", text = "Week", long = "This week" },
+    { key = "month", text = "Month", long = "This month" },
+    { key = "all", text = "All", long = "All time" },
 }
+
+local CRAFT_DAYS = 30  -- the crafting cost is shown for the period and for this many days
 
 local VIEWS = {
     { key = "item", text = "By item" },
@@ -393,17 +395,35 @@ local function CraftTexts(g, craft)
     return cost, margin
 end
 
+-- The crafting cost of the group's item, for the period (the group's own) and for the last CRAFT_DAYS:
+-- { { label, craft, cost, margin }, ... }, or nil without a known recipe. Each uses the purchases and
+-- sales of its own time.
+local function CraftWindows(g, itemID, period)
+    local craft = ns.CraftCost(itemID, PeriodStart(period))
+    if not craft then return end
+    local label
+    for _, p in ipairs(PERIODS) do
+        if p.key == period then label = p.long end
+    end
+    local cost, margin = CraftTexts(g, craft)
+    local windows = { { label = label, craft = craft, cost = cost, margin = margin } }
+
+    local since = time() - CRAFT_DAYS * 86400
+    craft = ns.CraftCost(itemID, since)
+    cost, margin = CraftTexts(ItemGroup(itemID, g.name, true, since, Settings().allChars), craft)
+    windows[2] = { label = format("Last %d days", CRAFT_DAYS), craft = craft, cost = cost, margin = margin }
+    return windows
+end
+
 -- Averages, fees and sell-through for the group, above its entries.
 -- Per-unit averages only make sense for one item, so a day or the junk row doesn't show them.
 local function AddGroupStats(g)
     local before = GameTooltip:NumLines()
     if not g.mixed and g.bought > 0 then AddStat("Average paid", ns.Money(g.spent / g.bought) .. " each") end
     if not g.mixed and g.ahSold > 0 then AddStat("Average sale price", ns.Money(g.gross / g.ahSold) .. " each") end
-    local craft = not g.mixed and ns.CraftCost(g.itemID)
-    if craft then
-        local cost, margin = CraftTexts(g, craft)
-        AddStat("Crafting cost each", cost)
-        if margin then AddStat("Margin each, after the cut", margin) end
+    for _, w in ipairs(not g.mixed and CraftWindows(g, g.itemID, Settings().period) or {}) do
+        AddStat("Crafting cost each  |cff808080" .. w.label .. "|r", w.cost)
+        if w.margin then AddStat("Margin each, after the cut  |cff808080" .. w.label .. "|r", w.margin) end
     end
     if g.cut > 0 then AddStat("Auction house cut", ns.Money(g.cut)) end
     if g.lost > 0 then AddStat("Deposits lost", ns.Money(g.lost)) end
@@ -516,8 +536,13 @@ local function CreateRow(i)
     row:SetScript("OnLeave", GameTooltip_Hide)
     row:SetScript("OnClick", function(self)
         if not self.group then return end
-        -- Shift-click links the item in chat, like bag items; a plain click opens its transactions.
-        if IsModifiedClick("CHATLINK") then LinkInChat(self.group.link) else OpenDetail(self.group) end
+        -- Shift-click links the item in chat, like bag items; ctrl-click opens its recipe, if there is
+        -- one; a plain click opens its transactions.
+        if IsModifiedClick("CHATLINK") then
+            LinkInChat(self.group.link)
+        elseif not (IsControlKeyDown() and ns.OpenCraft(self.group.itemID)) then
+            OpenDetail(self.group)
+        end
     end)
     rows[i] = row
     return row
@@ -568,7 +593,13 @@ local function CreateDetailRow(i)
     row:SetScript("OnEnter", ShowEntryTooltip)
     row:SetScript("OnLeave", GameTooltip_Hide)
     row:SetScript("OnClick", function(self)
-        if IsModifiedClick("CHATLINK") and self.entry then LinkInChat(self.entry.link) end
+        local e = self.entry
+        if not e then return end
+        if IsModifiedClick("CHATLINK") then
+            LinkInChat(e.link)
+        elseif IsControlKeyDown() then
+            ns.OpenCraft(e.itemID)
+        end
     end)
     detailRows[i] = row
     return row
@@ -645,36 +676,43 @@ end
 
 -- The ingredients behind the crafting cost shown in the transactions screen's bar.
 local function ShowCraftTooltip(self)
-    local craft = self.craft
-    if not craft then return end
+    if not self.windows then return end
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
-    GameTooltip:SetText("Crafting cost")
-    for _, part in ipairs(craft.parts) do
-        local name, link = ns.ItemInfo(part.itemID)
-        local left = (link or name or ("item " .. part.itemID)) .. (part.count > 1 and (" x" .. part.count) or "")
-        local right = part.unit and ns.Money(part.unit * part.count) or "|cffa0a0a0no purchases|r"
-        if part.crafted then right = "|cffa0a0a0crafted|r  " .. right end
-        if part.vendor then right = "|cffa0a0a0vendor price|r  " .. right end
-        if part.older then right = "|cffa0a0a0older price|r  " .. right end
-        GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 1, 1)
+    GameTooltip:SetText("Crafting cost, by average purchase prices")
+    for _, w in ipairs(self.windows) do
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(w.label)
+        for _, part in ipairs(w.craft.parts) do
+            local name, link = ns.ItemInfo(part.itemID)
+            local left = (link or name or ("item " .. part.itemID)) .. (part.count > 1 and (" x" .. part.count) or "")
+            local right = part.unit and ns.Money(part.unit * part.count) or "|cffa0a0a0no purchases|r"
+            if part.crafted then right = "|cffa0a0a0crafted|r  " .. right end
+            if part.vendor then right = "|cffa0a0a0vendor price|r  " .. right end
+            if part.older then right = "|cffa0a0a0older price|r  " .. right end
+            GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 1, 1)
+        end
+        if w.craft.max > 1 then
+            AddStat("Makes", w.craft.min == w.craft.max and tostring(w.craft.min)
+                or (w.craft.min .. "-" .. w.craft.max))
+            if w.craft.unknown == 0 then AddStat("Each", ns.Money(w.craft.unit)) end
+        end
     end
-    if craft.max > 1 then
-        AddStat("Makes", craft.min == craft.max and tostring(craft.min) or (craft.min .. "-" .. craft.max))
-        if craft.unknown == 0 then AddStat("Each", ns.Money(craft.unit)) end
-    end
-    GameTooltip:AddLine(format("Average purchase prices, last %d days", ns.CRAFT_PRICE_DAYS), GREY, GREY, GREY)
     GameTooltip:Show()
 end
 
+-- Two lines at the right of the bar: the selected period, and the last CRAFT_DAYS.
 local function UpdateCraft(group)
-    local craft = not detail.mixed and ns.CraftCost(detail.itemID) or nil
+    local windows = not detail.mixed
+        and CraftWindows(group, detail.itemID, detail.period or Settings().period) or nil
     local box = detailBar.craft
-    box.craft = craft
-    box:SetShown(craft ~= nil)
-    if not craft then return end
-    local cost, margin = CraftTexts(group, craft)
-    box.text:SetText("|cffa0a0a0Crafting cost|r " .. cost .. (margin and ("    |cffa0a0a0Margin|r " .. margin) or ""))
-    box:SetWidth(max(1, box.text:GetStringWidth()))
+    box.windows = windows
+    box:SetShown(windows ~= nil)
+    for i, w in ipairs(windows or {}) do
+        local line = box.lines[i]
+        line.label:SetText(w.label)
+        line.cost:SetText("|cffa0a0a0Crafting cost|r " .. w.cost)
+        line.margin:SetText("|cffa0a0a0Margin|r " .. (w.margin or DASH))
+    end
 end
 
 -- The transactions of the clicked item or day, newest first. The group is rebuilt on every refresh,
@@ -685,6 +723,7 @@ local function RefreshDetail(group, byDay)
 
     local filtered = byDay and (searchText ~= "" or category)
     detailBar.icon:SetShown(not byDay)
+    detailBar.item:SetShown(not detail.mixed)  -- a day or the junk row is no single item
     if not byDay then detailBar.icon:SetTexture(Icon(detail)) end
     detailBar.title:SetPoint("LEFT", detailBar.back, "RIGHT", byDay and 12 or 40, 0)
     detailBar.title:SetText((detail.link or detail.name)
@@ -999,13 +1038,47 @@ local function CreateDetail(barY, headerY)
     detailBar.icon:SetPoint("LEFT", back, "RIGHT", 12, 0)
     detailBar.title = detailBar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 
+    -- Over the icon and name: the item's own tooltip, and shift- and ctrl-click work as on the rows.
+    local item = CreateFrame("Button", nil, detailBar)
+    item:SetHeight(24)
+    item:SetPoint("LEFT", detailBar.icon, "LEFT")
+    item:SetPoint("RIGHT", detailBar.title, "RIGHT")
+    item:SetScript("OnEnter", function(self)
+        if not (detail and (detail.link or detail.itemID)) then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT", 24, 0)
+        if detail.link then GameTooltip:SetHyperlink(detail.link) else GameTooltip:SetItemByID(detail.itemID) end
+        GameTooltip:Show()
+    end)
+    item:SetScript("OnLeave", GameTooltip_Hide)
+    item:SetScript("OnClick", function()
+        if not detail then return end
+        if IsModifiedClick("CHATLINK") then
+            LinkInChat(detail.link or select(2, ns.ItemInfo(detail.itemID)))
+        elseif IsControlKeyDown() then
+            ns.OpenCraft(detail.itemID)
+        end
+    end)
+    detailBar.item = item
+
     -- Crafting cost and margin at the right end; hovering lists the ingredients.
     local craftBox = CreateFrame("Frame", nil, detailBar)
-    craftBox:SetSize(1, 22)
+    craftBox:SetSize(400, 26)
     craftBox:SetPoint("RIGHT", -8, 0)
     craftBox:EnableMouse(true)
-    craftBox.text = craftBox:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    craftBox.text:SetPoint("RIGHT")
+    craftBox.lines = {}
+    for i = 1, 2 do
+        local line = {}
+        for _, cell in ipairs({ { "margin", 0, 130 }, { "cost", -135, 185 }, { "label", -325, 75 } }) do
+            local fs = craftBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            fs:SetPoint("RIGHT", cell[2], i == 1 and 7 or -7)
+            fs:SetWidth(cell[3])
+            fs:SetJustifyH("RIGHT")
+            fs:SetWordWrap(false)
+            line[cell[1]] = fs
+        end
+        line.label:SetTextColor(GREY, GREY, GREY)
+        craftBox.lines[i] = line
+    end
     craftBox:SetScript("OnEnter", ShowCraftTooltip)
     craftBox:SetScript("OnLeave", GameTooltip_Hide)
     craftBox:Hide()
