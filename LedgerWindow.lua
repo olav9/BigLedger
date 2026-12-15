@@ -54,7 +54,7 @@ local KIND_TEXT = {
     cancelled = "|cffa0a0a0Cancelled|r",
 }
 
-local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck, followCheck
+local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck
 local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
 local Refresh  -- defined below; the row handlers call it
 
@@ -64,6 +64,13 @@ local Refresh  -- defined below; the row handlers call it
 local detail, detailBar, detailScroll, detailContent, detailTotals
 local detailHeaders, detailRows = {}, {}
 local listParts, detailParts = {}, {}  -- the frames that only belong to one of the two screens
+local commonParts = {}                 -- those on both, but not on the options tab
+
+local tab = "ledger"  -- or "options"
+local optionsPage
+
+local auctionItem              -- item key last opened at the auction house, until it closes
+local openedByAuction = false  -- the window popped up for an item, so it closes with the auction house
 local owners = {}  -- [entry] = character key, rebuilt on each refresh
 
 -- Filters last for the session only, so the window never opens with a forgotten filter after a reload.
@@ -78,7 +85,8 @@ local function Settings()
     s.sort = s.sort or "recent"
     s.view = s.view or "item"
     if s.desc == nil then s.desc = true end
-    if s.followAuction == nil then s.followAuction = true end
+    if s.followAuction == nil then s.followAuction = true end  -- show the item open at the auction house
+    -- popupAuction: also open the window for it (off unless ticked)
     return s
 end
 
@@ -613,7 +621,6 @@ local function UpdateButtons()
         if b.key == view then b:LockHighlight() else b:UnlockHighlight() end
     end
     allCharsCheck:SetChecked(s.allChars and true or false)
-    followCheck:SetChecked(s.followAuction)
     categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
     categoryButton.clear:SetShown(category ~= nil)
     for _, h in ipairs(headerButtons) do
@@ -706,8 +713,19 @@ Refresh = function()
     if not (frame and frame:IsShown() and ns.char) then return end
     local s = Settings()
     local byDay = s.view == "day"
-    for _, part in ipairs(listParts) do part:SetShown(not detail) end
-    for _, part in ipairs(detailParts) do part:SetShown(detail ~= nil) end
+    local options = tab == "options"
+    for _, part in ipairs(commonParts) do part:SetShown(not options) end
+    for _, part in ipairs(listParts) do part:SetShown(not options and not detail) end
+    for _, part in ipairs(detailParts) do part:SetShown(not options and detail ~= nil) end
+    optionsPage:SetShown(options)
+    PanelTemplates_SetTab(frame, options and 2 or 1)
+    if options then
+        emptyText:Hide()
+        statsLine:SetText("")
+        categoryMenu:Hide()
+        optionsPage.Update()
+        return
+    end
     UpdateButtons()
     if detail and detail.auction then
         local key = detail.auction
@@ -787,24 +805,25 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
             Refresh()
         end)
         buttons[#buttons + 1] = b
+        commonParts[#commonParts + 1] = b
         prev = b
     end
     return prev
 end
 
--- A labelled checkbox for a window setting, to the right of another region.
-local function CreateCheck(text, settingKey, anchor, gap)
-    local check = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+-- A labelled checkbox; clicking the label works too. The caller places it and sets its state.
+local function CreateCheck(parent, text, onClick)
+    local check = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
     check:SetSize(24, 24)
-    check:SetPoint("LEFT", anchor, "RIGHT", gap, 0)
-    local label = check:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    label:SetPoint("LEFT", check, "RIGHT", 2, 0)
-    label:SetText(text)
+    check.label = check:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    check.label:SetPoint("LEFT", check, "RIGHT", 2, 0)
+    check.label:SetText(text)
+    check:SetHitRectInsets(0, -(check.label:GetStringWidth() + 4), 0, 0)
     check:SetScript("OnClick", function(self)
-        Settings()[settingKey] = self:GetChecked() and true or false
+        onClick(self:GetChecked() and true or false)
         Refresh()
     end)
-    return check, label
+    return check
 end
 
 local function FilterChanged()
@@ -1039,6 +1058,88 @@ local function StyleWindow(listTop)
     end
 end
 
+-- The options tab. needs: another option's key that must be on for this one to matter.
+local OPTIONS = {
+    { header = "Auction house" },
+    { key = "follow", text = "Show the item open at the auction house",
+        get = function() return Settings().followAuction end,
+        set = function(on) Settings().followAuction = on end },
+    { key = "popup", text = "Open the window automatically", needs = "follow",
+        get = function() return Settings().popupAuction end,
+        set = function(on) Settings().popupAuction = on end },
+    { header = "Minimap" },
+    { key = "minimap", text = "Show the minimap icon",
+        get = function() return ns.IsMinimapButtonShown() end,
+        set = function(on) ns.SetMinimapButtonShown(on) end },
+}
+
+local function CreateOptions(top)
+    optionsPage = CreateFrame("Frame", nil, frame)
+    optionsPage:SetPoint("TOPLEFT", 12, -26)
+    optionsPage:SetPoint("BOTTOMRIGHT", -8, 8)
+    local title = optionsPage:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 12, -20)
+    title:SetText("Options")
+
+    local checks = {}
+    local y = top + 26 - 12
+    for i, option in ipairs(OPTIONS) do
+        if option.header then
+            if i > 1 then y = y - 12 end
+            local header = optionsPage:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            header:SetPoint("TOPLEFT", 12, y)
+            header:SetText(option.header)
+            y = y - 20
+        else
+            local check = CreateCheck(optionsPage, option.text, option.set)
+            check:SetPoint("TOPLEFT", option.needs and 34 or 10, y)
+            checks[option.key] = check
+            y = y - 26
+        end
+    end
+
+    function optionsPage.Update()
+        for _, option in ipairs(OPTIONS) do
+            local check = checks[option.key]
+            if check then
+                local enabled = not option.needs or checks[option.needs]:GetChecked()
+                check:SetChecked(option.get() and true or false)
+                check:SetEnabled(enabled and true or false)
+                check.label:SetFontObject(enabled and "GameFontHighlight" or "GameFontDisable")
+            end
+        end
+    end
+end
+
+-- The tabs under the window. PanelTemplates_SetTab finds them by name.
+local function CreateTabs()
+    local prev
+    for i, info in ipairs({ { key = "ledger", text = "Ledger" }, { key = "options", text = "Options" } }) do
+        local b = CreateFrame("Button", "LedgerFrameTab" .. i, frame, "PanelTabButtonTemplate")
+        b:SetID(i)
+        b:SetText(info.text)
+        if prev then b:SetPoint("LEFT", prev, "RIGHT", 3, 0) else b:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 11, 2) end
+        b:SetScript("OnClick", function()
+            tab = info.key
+            Refresh()
+        end)
+        PanelTemplates_TabResize(b, 0)
+        prev = b
+    end
+    PanelTemplates_SetNumTabs(frame, 2)
+    frame:SetClampRectInsets(0, 0, 0, -30)  -- keeps the tabs on the screen too
+end
+
+-- Points the transactions screen at the item open at the auction house.
+local function ShowAuctionItem(key)
+    detail = { key = key, name = "...", itemID = auctionItem.itemID, auction = auctionItem, period = "all" }
+    detailScroll:SetVerticalScroll(0)
+end
+
+local function AuctionKey(itemKey)
+    return itemKey.itemID .. ":" .. (itemKey.itemSuffix or 0)
+end
+
 local function CreateWindow()
     frame = CreateFrame("Frame", "LedgerFrame", UIParent, "ButtonFrameTemplate")
     frame:SetSize(WIDTH, HEIGHT)
@@ -1063,9 +1164,9 @@ local function CreateWindow()
     CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", 12, -30)
     local lastView = CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", 340, -30)
 
-    local allCharsLabel
-    allCharsCheck, allCharsLabel = CreateCheck("All characters", "allChars", lastView, 16)
-    followCheck = CreateCheck("Follow auction house", "followAuction", allCharsLabel, 14)
+    allCharsCheck = CreateCheck(frame, "All characters", function(on) Settings().allChars = on end)
+    allCharsCheck:SetPoint("LEFT", lastView, "RIGHT", 16, 0)
+    commonParts[#commonParts + 1] = allCharsCheck
 
     CreateFilters(-58)
 
@@ -1111,10 +1212,19 @@ local function CreateWindow()
     statsLine:SetTextColor(GREY, GREY, GREY)
     statsLine:SetJustifyH("LEFT")
 
-    frame:SetScript("OnShow", Refresh)
+    CreateOptions(headerY)
+    CreateTabs()
+
+    frame:SetScript("OnShow", function()
+        if auctionItem and Settings().followAuction then ShowAuctionItem(AuctionKey(auctionItem)) end
+        Refresh()
+    end)
     frame:SetScript("OnHide", function()
         categoryMenu:Hide()
-        detail = nil  -- the window always opens on the list
+        -- The window always opens on the list, or on the item open at the auction house.
+        detail = nil
+        tab = "ledger"
+        openedByAuction = false
     end)
     frame:Hide()
 end
@@ -1128,32 +1238,29 @@ end
 -- Following the auction house
 -------------------------------------------------------------------------------
 
-local openedByAuction = false  -- the window was opened for an item, so it closes with the auction house
-
 -- Opening or refreshing an item, in Blizzard's window or Auctionator's, or putting one up for sale asks
--- the server for its listings. Shows that item's transactions, every time.
+-- the server for its listings. An open window shows that item's transactions, every time. A closed one
+-- shows them when it's opened, or pops up with them if that option is on.
 local function OnAuctionItem(itemKey)
     if type(itemKey) ~= "table" or not itemKey.itemID or not ns.char then return end
     if not Settings().followAuction then return end
     -- Auctionator's undercut scan on its Cancelling tab searches every listed item in turn.
     if AuctionatorCancellingFrame and AuctionatorCancellingFrame:IsVisible() then return end
-    local id = itemKey.itemID .. ":" .. (itemKey.itemSuffix or 0)
+    local id = AuctionKey(itemKey)
     local shown = frame and frame:IsShown()
     ns.Debug("auction item opened", id, "window shown", shown)
-    if shown and detail and detail.auction and detail.key == id then
-        Refresh()  -- already there: keep its period and scroll position
-        return
-    end
-
-    if not frame then CreateWindow() end
-    detail = { key = id, name = "...", itemID = itemKey.itemID, auction = itemKey, period = "all" }
-    GameTooltip:Hide()
-    detailScroll:SetVerticalScroll(0)
+    auctionItem = itemKey
     if shown then
+        -- Already there: keep its period and scroll position.
+        if not (detail and detail.auction and detail.key == id) then
+            GameTooltip:Hide()
+            ShowAuctionItem(id)
+        end
         Refresh()
-    else
+    elseif Settings().popupAuction then
+        if not frame then CreateWindow() end
+        frame:Show()  -- OnShow goes to the item
         openedByAuction = true
-        frame:Show()  -- OnShow refreshes
     end
 end
 
@@ -1189,6 +1296,7 @@ events:SetScript("OnEvent", function(_, event)
         end
         return
     end
+    auctionItem = nil
     if openedByAuction and detail and detail.auction then frame:Hide() end
     openedByAuction = false
 end)

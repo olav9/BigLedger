@@ -102,9 +102,19 @@ function ns.UpdateMinimapButton()
     button:SetShown(shown)
 end
 
-function ns.ToggleMinimapButton()
-    local s = Settings()
-    s.hidden = not s.hidden
+function ns.IsMinimapButtonShown()
+    return not Settings().hidden
+end
+
+function ns.SetMinimapButtonShown(shown)
+    Settings().hidden = not shown
     ns.UpdateMinimapButton()
-    ns.Print(s.hidden and "minimap icon hidden. /ledger minimap shows it again." or "minimap icon shown.")
+end
+
+-- From the icon's menu or /ledger minimap; the window's options tab has a checkbox for it too.
+function ns.ToggleMinimapButton()
+    local shown = not ns.IsMinimapButtonShown()
+    ns.SetMinimapButtonShown(shown)
+    ns.RefreshWindow()
+    ns.Print(shown and "minimap icon shown." or "minimap icon hidden. /ledger minimap shows it again.")
 end
