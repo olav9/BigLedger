@@ -14,12 +14,12 @@ local QUESTION_NAME = "item %d"  -- until the item's name is loaded
 local COLUMNS = {
     { text = "Item", x = 0, width = 160, justify = "LEFT", sort = "item", icon = true },
     { text = "Crafted", x = 162, width = 58, justify = "RIGHT", sort = "made" },
-    { text = "Cost", x = 222, width = 102, justify = "RIGHT", sort = "cost" },
-    { text = "Avg sale", x = 326, width = 102, justify = "RIGHT", sort = "sale" },
-    { text = "Margin", x = 430, width = 106, justify = "RIGHT", sort = "margin" },
-    { text = "%", x = 538, width = 42, justify = "RIGHT", sort = "percent" },
+    { text = "Unit cost", x = 222, width = 98, justify = "RIGHT", sort = "cost" },
+    { text = "Avg net sale", x = 322, width = 98, justify = "RIGHT", sort = "sale" },
+    { text = "Margin", x = 422, width = 100, justify = "RIGHT", sort = "margin" },
+    { text = "Markup", x = 524, width = 56, justify = "RIGHT", sort = "percent" },  -- margin / cost
     { text = "Sold", x = 582, width = 42, justify = "RIGHT", sort = "sold" },
-    { text = "Sales", x = 626, width = 118, justify = "RIGHT", sort = "sales" },
+    { text = "Net sales", x = 626, width = 118, justify = "RIGHT", sort = "sales" },
     { text = "Sold %", x = 746, width = 60, justify = "RIGHT", sort = "rate" },  -- sell-through
 }
 
@@ -145,10 +145,12 @@ local function PercentText(value)
     return value and format("%d%%", floor(value + 0.5)) or ui.DASH
 end
 
+-- Opens the item's recipe page, or the list for nil; the ledger tab follows.
 local function OpenRecipePage(itemID)
     open = itemID
     GameTooltip:Hide()
     recipePage.scroll:SetVerticalScroll(0)
+    ui.OnCraftingItem(itemID)
     ns.RefreshWindow()
 end
 
@@ -161,7 +163,7 @@ local function CreateRow(i)
     row:SetScript("OnEnter", function(self)
         local n = self.item
         if not n then return end
-        self.windows = ui.CraftWindows(n.group, n.itemID, ui.Settings().period)
+        self.windows = ui.CraftWindows(n.group, n.itemID, ui.CurrentPeriod())
         ui.ShowCraftTooltip(self)
     end)
     row:SetScript("OnLeave", GameTooltip_Hide)
@@ -194,14 +196,14 @@ local function UpdateTotals(items)
     local cells = list.totals.cells
     cells[1]:SetText(Label("Crafted") .. made)
     cells[2]:SetText(Label("Ingredients used") .. ns.Money(used))
-    cells[3]:SetText(Label("Sales") .. ns.Money(sales))
-    cells[4]:SetText(Label("Profit on sales") .. ui.SignedMoney(profit))
+    cells[3]:SetText(Label("Net sales") .. ns.Money(sales))
+    cells[4]:SetText(Label("Gross profit (est.)") .. ui.SignedMoney(profit))
     if missing > 0 then return format("%d without a known cost, not in ingredients or profit", missing) end
 end
 
 local function RefreshList()
     local s = Sort()
-    local items = BuildList(ui.PeriodStart(s.period))
+    local items = BuildList(ui.PeriodStart(ui.CurrentPeriod()))
     SortList(items, s.craftSort, s.craftDesc)
     for _, h in ipairs(headerButtons) do
         local arrow = h.sort == s.craftSort and (s.craftDesc and " |cffffd100v|r" or " |cffffd100^|r") or ""
@@ -278,7 +280,7 @@ local function PartTotal(part)
 end
 
 local function RefreshRecipe()
-    local period = ui.Settings().period
+    local period = ui.CurrentPeriod()
     local since, since30 = ui.PeriodStart(period), time() - ui.CRAFT_DAYS * 86400
     local craft = ns.CraftCost(open, since)
     if not craft then  -- the recipe is gone
@@ -326,11 +328,11 @@ local function RefreshRecipe()
     if craft.max > 1 or craft.measured then
         local makes = ui.MakesText(craft)
         AddSummary("Makes", makes, makes)
-        AddSummary("Cost each", ui.CostText(craft.unit, craft), ui.CostText(craft30.unit, craft30))
+        AddSummary("Unit cost", ui.CostText(craft.unit, craft), ui.CostText(craft30.unit, craft30))
     end
-    AddSummary("Avg sale, after the cut", Sale(now), Sale(last))
-    AddSummary("Margin each", Margin(now), Margin(last))
-    AddSummary("Margin %", PercentText(now.percent), PercentText(last.percent))
+    AddSummary("Average net sale", Sale(now), Sale(last))
+    AddSummary("Unit margin", Margin(now), Margin(last))
+    AddSummary("Markup", PercentText(now.percent), PercentText(last.percent))
     AddRow(nil)
     local function Crafted(n)
         return n.crafts > 0 and format("%d  |cffa0a0a0(%d crafts)|r", n.made, n.crafts) or ui.DASH
@@ -341,9 +343,13 @@ local function RefreshRecipe()
     AddSummary("Ingredients used", Used(now), Used(last))
     local function Sold(n) return n.group.ahSold > 0 and tostring(n.group.ahSold) or ui.DASH end
     local function Sales(n) return n.sales and ns.Money(n.sales) or ui.DASH end
+    AddRow(nil)
+    -- Every sale, whether or not Ledger saw the item being crafted, at the estimated cost each.
+    local function SoldCost(n) return n.profit and ui.SignedMoney(n.profit - n.sales) or ui.DASH end
     AddSummary("Sold", Sold(now), Sold(last))
-    AddSummary("Sales, after the cut", Sales(now), Sales(last))
-    AddSummary("Profit on sales", Profit(now), Profit(last))
+    AddSummary("Net sales", Sales(now), Sales(last))
+    AddSummary("Cost of goods sold", SoldCost(now), SoldCost(last))
+    AddSummary("Gross profit (est.)", Profit(now), Profit(last))
 
     for i = count + 1, #recipeRows do
         recipeRows[i]:Hide()
@@ -400,11 +406,7 @@ local function CreateRecipePage(barY, headerY)
     back:SetSize(72, 22)
     back:SetPoint("LEFT")
     back:SetText("Back")
-    back:SetScript("OnClick", function()
-        open = nil
-        GameTooltip:Hide()
-        ns.RefreshWindow()
-    end)
+    back:SetScript("OnClick", function() OpenRecipePage(nil) end)
     recipePage.icon = bar:CreateTexture(nil, "ARTWORK")
     recipePage.icon:SetSize(22, 22)
     recipePage.icon:SetPoint("LEFT", back, "RIGHT", 12, 0)
@@ -450,7 +452,9 @@ end
 
 -- Points the tab at the item's recipe page, or at the list without a known recipe. Doesn't refresh.
 function CraftingTab.ShowItem(itemID)
-    open = itemID and ns.CraftedItems()[itemID] and itemID or nil
+    local item = itemID and ns.CraftedItems()[itemID] and itemID or nil
+    if item == open then return end  -- keeps its scroll position
+    open = item
     recipePage.scroll:SetVerticalScroll(0)
 end
 

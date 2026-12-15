@@ -61,8 +61,9 @@ local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
 local Refresh  -- defined below; the row handlers call it
 
 -- The transactions screen: detail is the clicked row's { key, name, link, itemID, junk, mixed }, or nil
--- for the list. An item opened from the auction house also has auction (its item key) and period,
--- which applies instead of the saved one until a period button is clicked.
+-- for the list. An item opened from the auction house or the crafting tab has auction (its item key)
+-- instead of depending on the view. From the auction house it also has period, which applies on both tabs
+-- instead of the saved one until a period button is clicked.
 local detail, detailBar, detailScroll, detailContent, detailTotals
 local detailHeaders, detailRows = {}, {}
 local listParts, detailParts = {}, {}  -- the frames that only belong to one of the two screens
@@ -96,6 +97,11 @@ local function Settings()
     if s.followAuction == nil then s.followAuction = true end  -- show the item open at the auction house
     -- popupAuction: also open the window for it (off unless ticked)
     return s
+end
+
+-- The selected period, on the ledger and crafting tabs alike.
+local function CurrentPeriod()
+    return detail and detail.period or Settings().period
 end
 
 -------------------------------------------------------------------------------
@@ -661,7 +667,7 @@ end
 
 local function UpdateButtons()
     local s = Settings()
-    local period = tab == "ledger" and detail and detail.period or s.period
+    local period = CurrentPeriod()
     local view = detail and detail.auction and "item" or s.view
     for _, b in ipairs(periodButtons) do
         if b.key == period then b:LockHighlight() else b:UnlockHighlight() end
@@ -868,9 +874,7 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
         b.key = item.key
         b:SetScript("OnClick", function()
             -- Switching views leaves the transactions screen; so does the period for a single day.
-            if tab ~= "ledger" then
-                -- The crafting tab only shares the period.
-            elseif settingKey == "view" or (Settings().view == "day" and not (detail and detail.auction)) then
+            if settingKey == "view" or (Settings().view == "day" and not (detail and detail.auction)) then
                 detail = nil
             elseif detail then
                 detail.period = nil
@@ -947,7 +951,7 @@ local function ToggleCategoryMenu()
     end
     local s = Settings()
     local entries = tab == "crafting" and ns.CraftingTab.Items() or SourceEntries(s.allChars)
-    local options = CategoryOptions(entries, PeriodStart(s.period))
+    local options = CategoryOptions(entries, PeriodStart(CurrentPeriod()))
     local menu, buttons = categoryMenu.menu, categoryMenu.buttons
     for i, option in ipairs(options) do
         local b = buttons[i]
@@ -1229,6 +1233,12 @@ local function CreateOptions(top)
     end
 end
 
+-- The ledger and crafting tabs show the same item: detail decides, and the crafting tab follows with the
+-- item's recipe, or its list if there's no item or no recipe for it.
+local function SyncCrafting()
+    if tab == "crafting" then ns.CraftingTab.ShowItem(detail and not detail.mixed and detail.itemID or nil) end
+end
+
 -- The tabs under the window. PanelTemplates_SetTab finds them by name.
 local function CreateTabs()
     local prev
@@ -1238,11 +1248,8 @@ local function CreateTabs()
         b:SetText(info.text)
         if prev then b:SetPoint("LEFT", prev, "RIGHT", 3, 0) else b:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 11, 2) end
         b:SetScript("OnClick", function()
-            -- From an item's transactions to its recipe, or to the list if it can't be crafted.
-            if info.key == "crafting" and tab == "ledger" and detail and not detail.mixed then
-                ns.CraftingTab.ShowItem(detail.itemID)
-            end
             tab = info.key
+            SyncCrafting()
             Refresh()
         end)
         PanelTemplates_TabResize(b, 0)
@@ -1252,14 +1259,24 @@ local function CreateTabs()
     frame:SetClampRectInsets(0, 0, 0, -30)  -- keeps the tabs on the screen too
 end
 
--- Points the transactions screen at the item open at the auction house.
-local function ShowAuctionItem(key)
-    detail = { key = key, name = "...", itemID = auctionItem.itemID, auction = auctionItem, period = "all" }
-    detailScroll:SetVerticalScroll(0)
-end
-
 local function AuctionKey(itemKey)
     return itemKey.itemID .. ":" .. (itemKey.itemSuffix or 0)
+end
+
+-- Points both tabs at an item, without refreshing. period is optional.
+local function ShowItem(itemKey, period)
+    detail = { key = AuctionKey(itemKey), name = "...", itemID = itemKey.itemID, auction = itemKey, period = period }
+    detailScroll:SetVerticalScroll(0)
+    SyncCrafting()
+end
+
+-- The crafting tab opened an item's recipe, or closed it (nil).
+local function OnCraftingItem(itemID)
+    if not itemID then
+        detail = nil
+    elseif not (detail and not detail.mixed and detail.itemID == itemID) then
+        ShowItem({ itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }, detail and detail.period)
+    end
 end
 
 local function CreateWindow()
@@ -1339,7 +1356,7 @@ local function CreateWindow()
     CreateTabs()
 
     frame:SetScript("OnShow", function()
-        if auctionItem and Settings().followAuction then ShowAuctionItem(AuctionKey(auctionItem)) end
+        if auctionItem and Settings().followAuction then ShowItem(auctionItem, "all") end
         Refresh()
     end)
     frame:SetScript("OnHide", function()
@@ -1356,7 +1373,7 @@ end
 -- Shared with CraftingTab.lua.
 ns.ui = {
     WIDTH = WIDTH, ROW_HEIGHT = ROW_HEIGHT, ICON_SIZE = ICON_SIZE, DASH = DASH, CRAFT_DAYS = CRAFT_DAYS,
-    Settings = Settings, PeriodStart = PeriodStart, PeriodLabel = PeriodLabel,
+    Settings = Settings, CurrentPeriod = CurrentPeriod, OnCraftingItem = OnCraftingItem, PeriodStart = PeriodStart, PeriodLabel = PeriodLabel,
     SourceEntries = SourceEntries, MatchesFilter = MatchesFilter, NewGroup = NewGroup, AddToGroup = AddToGroup,
     SellThrough = SellThrough, CraftWindows = CraftWindows,
     Icon = Icon, SignedMoney = SignedMoney, CountText = CountText, CostText = CostText, MakesText = MakesText, StatsText = StatsText,
@@ -1390,7 +1407,7 @@ local function OnAuctionItem(itemKey)
         -- Already there: keep its period and scroll position.
         if not (detail and detail.auction and detail.key == id) then
             GameTooltip:Hide()
-            ShowAuctionItem(id)
+            ShowItem(itemKey, "all")
         end
         Refresh()
     elseif Settings().popupAuction then
