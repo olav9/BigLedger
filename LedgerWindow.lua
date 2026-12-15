@@ -8,6 +8,7 @@ local ADDON, ns = ...
 local WIDTH, HEIGHT = 860, 500
 local ROW_HEIGHT = 22
 local ICON_SIZE = 18
+local PORTRAIT_WIDTH = 64  -- the top bar starts to the right of the portrait
 local QUESTION_MARK = 134400
 local JUNK_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
 local TOOLTIP_MAX = 15
@@ -1166,12 +1167,16 @@ local function CreateDetail(barY, headerY)
     end
 end
 
--- The modern window frame without its portrait, and the auction house's own grey artwork behind
+-- The modern window frame with Ledger's icon as its round portrait, and the auction house's own grey artwork behind
 -- the list (a flat grey if the client doesn't have it).
 local LIST_ATLAS = "auctionhouse-background-index"
 
 local function StyleWindow(listTop)
-    if ButtonFrameTemplate_HidePortrait then ButtonFrameTemplate_HidePortrait(frame) end
+    if frame.SetPortraitToAsset then
+        frame:SetPortraitToAsset(ns.ICON)
+    elseif ButtonFrameTemplate_HidePortrait then
+        ButtonFrameTemplate_HidePortrait(frame)
+    end
     if ButtonFrameTemplate_HideButtonBar then ButtonFrameTemplate_HideButtonBar(frame) end
     if frame.SetTitle then frame:SetTitle("Ledger") end
 
@@ -1212,7 +1217,7 @@ local function CreateOptions(top)
     optionsPage:SetPoint("TOPLEFT", 12, -26)
     optionsPage:SetPoint("BOTTOMRIGHT", -8, 8)
     local title = optionsPage:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", 12, -20)
+    title:SetPoint("TOPLEFT", PORTRAIT_WIDTH - 8, -14)
     title:SetText("Options")
 
     local checks = {}
@@ -1327,8 +1332,8 @@ local function CreateWindow()
     end
     tinsert(UISpecialFrames, "LedgerFrame")  -- Escape closes it
 
-    CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", 12, -30)
-    local lastView = CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", 340, -30)
+    CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", PORTRAIT_WIDTH, -30)
+    local lastView = CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", PORTRAIT_WIDTH + 326, -30)
 
     allCharsCheck = CreateCheck(frame, "All characters", function(on) Settings().allChars = on end)
     allCharsCheck:SetPoint("LEFT", lastView, "RIGHT", 16, 0)

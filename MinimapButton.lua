@@ -3,7 +3,7 @@
 
 local _, ns = ...
 
-local ICON = "Interface\\Icons\\INV_Misc_Book_10"  -- keep in sync with IconTexture in the TOC
+local ICON = ns.ICON
 local DEFAULT_ANGLE = 200  -- degrees: 0 is right, counterclockwise
 
 local button

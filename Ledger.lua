@@ -21,6 +21,7 @@ local MAIL_DAYS = 30         -- auction house mail expires 30 days after it arri
 local CONFIRM_DEDUPE = 0.3   -- seconds: the two "auction created" signals for one post
 
 ns.debugMode = false
+ns.ICON = "Interface\\Icons\\INV_Misc_Book_10"  -- the window and the minimap icon; keep in sync with IconTexture in the TOC
 
 -------------------------------------------------------------------------------
 -- Helpers
