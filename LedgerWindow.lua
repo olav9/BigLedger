@@ -54,12 +54,13 @@ local KIND_TEXT = {
     cancelled = "|cffa0a0a0Cancelled|r",
 }
 
-local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck
+local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck, followCheck
 local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
 local Refresh  -- defined below; the row handlers call it
 
 -- The transactions screen: detail is the clicked row's { key, name, link, itemID, junk, mixed }, or nil
--- for the list.
+-- for the list. An item opened from the auction house also has auction (its item key) and period,
+-- which applies instead of the saved one until a period button is clicked.
 local detail, detailBar, detailScroll, detailContent, detailTotals
 local detailHeaders, detailRows = {}, {}
 local listParts, detailParts = {}, {}  -- the frames that only belong to one of the two screens
@@ -77,6 +78,7 @@ local function Settings()
     s.sort = s.sort or "recent"
     s.view = s.view or "item"
     if s.desc == nil then s.desc = true end
+    if s.followAuction == nil then s.followAuction = true end
     return s
 end
 
@@ -267,6 +269,34 @@ local function BuildGroups(since, view, allChars)
         end
     end
     return groups
+end
+
+-- One item's entries, whatever the view and filters. They match by name, or by item ID unless the
+-- item has a suffix ("of the Bear"), since its variants share one ID.
+local function ItemGroup(itemID, name, suffixed, since, allChars)
+    local g = NewGroup(name or "?", name or "?")
+    g.itemID = itemID
+    for _, e in ipairs(SourceEntries(allChars)) do
+        if (e.time or 0) >= since
+            and ((name and ns.EntryName(e) == name) or (not suffixed and e.itemID == itemID)) then
+            AddToGroup(g, e)
+        end
+    end
+    g.profit = g.earned - g.spent - g.lost
+    table.sort(g.entries, function(a, b) return (a.time or 0) < (b.time or 0) end)
+    return g
+end
+
+-- The name and link of an auction house item. The auction house knows the name with its suffix.
+-- Either can be missing at first; the window refreshes when item info arrives.
+local function AuctionItemName(itemKey)
+    local name, link = ns.ItemInfo(itemKey.itemID)
+    local ok, info = pcall(C_AuctionHouse.GetItemKeyInfo, itemKey)
+    if ok and info and info.itemName then
+        if info.itemName ~= name then link = nil end  -- suffixed: the plain link names another item
+        name = info.itemName
+    end
+    return name, link
 end
 
 local SORTERS = {
@@ -574,13 +604,16 @@ end
 
 local function UpdateButtons()
     local s = Settings()
+    local period = detail and detail.period or s.period
+    local view = detail and detail.auction and "item" or s.view
     for _, b in ipairs(periodButtons) do
-        if b.key == s.period then b:LockHighlight() else b:UnlockHighlight() end
+        if b.key == period then b:LockHighlight() else b:UnlockHighlight() end
     end
     for _, b in ipairs(viewButtons) do
-        if b.key == s.view then b:LockHighlight() else b:UnlockHighlight() end
+        if b.key == view then b:LockHighlight() else b:UnlockHighlight() end
     end
     allCharsCheck:SetChecked(s.allChars and true or false)
+    followCheck:SetChecked(s.followAuction)
     categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
     categoryButton.clear:SetShown(category ~= nil)
     for _, h in ipairs(headerButtons) do
@@ -639,12 +672,7 @@ end
 
 -- The transactions of the clicked item or day, newest first. The group is rebuilt on every refresh,
 -- so new entries show up and the period buttons apply.
-local function RefreshDetail(groups, byDay)
-    local group
-    for _, g in ipairs(groups) do
-        if g.key == detail.key then group = g break end
-    end
-    group = group or NewGroup(detail.key, detail.name)
+local function RefreshDetail(group, byDay)
     detail.link = group.link or detail.link
     detail.itemID = group.itemID or detail.itemID
 
@@ -678,12 +706,24 @@ Refresh = function()
     if not (frame and frame:IsShown() and ns.char) then return end
     local s = Settings()
     local byDay = s.view == "day"
-    local groups = BuildGroups(PeriodStart(s.period), s.view, s.allChars)
     for _, part in ipairs(listParts) do part:SetShown(not detail) end
     for _, part in ipairs(detailParts) do part:SetShown(detail ~= nil) end
     UpdateButtons()
+    if detail and detail.auction then
+        local key = detail.auction
+        local name, link = AuctionItemName(key)
+        detail.name, detail.link = name or detail.name, link
+        local suffixed = key.itemSuffix ~= nil and key.itemSuffix ~= 0
+        RefreshDetail(ItemGroup(key.itemID, name, suffixed, PeriodStart(detail.period or s.period), s.allChars), false)
+        return
+    end
+    local groups = BuildGroups(PeriodStart(s.period), s.view, s.allChars)
     if detail then
-        RefreshDetail(groups, byDay)
+        local group
+        for _, g in ipairs(groups) do
+            if g.key == detail.key then group = g break end
+        end
+        RefreshDetail(group or NewGroup(detail.key, detail.name), byDay)
         return
     end
     SortGroups(groups, s.sort, s.desc)
@@ -738,7 +778,11 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
         b.key = item.key
         b:SetScript("OnClick", function()
             -- Switching views leaves the transactions screen; so does the period for a single day.
-            if settingKey == "view" or Settings().view == "day" then detail = nil end
+            if settingKey == "view" or (Settings().view == "day" and not (detail and detail.auction)) then
+                detail = nil
+            elseif detail then
+                detail.period = nil
+            end
             Settings()[settingKey] = item.key
             Refresh()
         end)
@@ -746,6 +790,21 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
         prev = b
     end
     return prev
+end
+
+-- A labelled checkbox for a window setting, to the right of another region.
+local function CreateCheck(text, settingKey, anchor, gap)
+    local check = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
+    check:SetSize(24, 24)
+    check:SetPoint("LEFT", anchor, "RIGHT", gap, 0)
+    local label = check:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    label:SetPoint("LEFT", check, "RIGHT", 2, 0)
+    label:SetText(text)
+    check:SetScript("OnClick", function(self)
+        Settings()[settingKey] = self:GetChecked() and true or false
+        Refresh()
+    end)
+    return check, label
 end
 
 local function FilterChanged()
@@ -1004,16 +1063,9 @@ local function CreateWindow()
     CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", 12, -30)
     local lastView = CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", 340, -30)
 
-    allCharsCheck = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
-    allCharsCheck:SetSize(24, 24)
-    allCharsCheck:SetPoint("LEFT", lastView, "RIGHT", 16, 0)
-    local checkLabel = allCharsCheck:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    checkLabel:SetPoint("LEFT", allCharsCheck, "RIGHT", 2, 0)
-    checkLabel:SetText("All characters")
-    allCharsCheck:SetScript("OnClick", function(self)
-        Settings().allChars = self:GetChecked() and true or false
-        Refresh()
-    end)
+    local allCharsLabel
+    allCharsCheck, allCharsLabel = CreateCheck("All characters", "allChars", lastView, 16)
+    followCheck = CreateCheck("Follow auction house", "followAuction", allCharsLabel, 14)
 
     CreateFilters(-58)
 
@@ -1071,3 +1123,72 @@ function ns.ToggleWindow()
     if not frame then CreateWindow() end
     frame:SetShown(not frame:IsShown())
 end
+
+-------------------------------------------------------------------------------
+-- Following the auction house
+-------------------------------------------------------------------------------
+
+local openedByAuction = false  -- the window was opened for an item, so it closes with the auction house
+
+-- Opening or refreshing an item, in Blizzard's window or Auctionator's, or putting one up for sale asks
+-- the server for its listings. Shows that item's transactions, every time.
+local function OnAuctionItem(itemKey)
+    if type(itemKey) ~= "table" or not itemKey.itemID or not ns.char then return end
+    if not Settings().followAuction then return end
+    -- Auctionator's undercut scan on its Cancelling tab searches every listed item in turn.
+    if AuctionatorCancellingFrame and AuctionatorCancellingFrame:IsVisible() then return end
+    local id = itemKey.itemID .. ":" .. (itemKey.itemSuffix or 0)
+    local shown = frame and frame:IsShown()
+    ns.Debug("auction item opened", id, "window shown", shown)
+    if shown and detail and detail.auction and detail.key == id then
+        Refresh()  -- already there: keep its period and scroll position
+        return
+    end
+
+    if not frame then CreateWindow() end
+    detail = { key = id, name = "...", itemID = itemKey.itemID, auction = itemKey, period = "all" }
+    GameTooltip:Hide()
+    detailScroll:SetVerticalScroll(0)
+    if shown then
+        Refresh()
+    else
+        openedByAuction = true
+        frame:Show()  -- OnShow refreshes
+    end
+end
+
+local function FollowHook(owner, name, toItemKey)
+    if not (owner and owner[name]) then return end
+    hooksecurefunc(owner, name, function(...)
+        local ok, err = pcall(function(...) OnAuctionItem(toItemKey(...)) end, ...)
+        if not ok then ns.Debug("auction item error", name, err) end
+    end)
+end
+
+local function SameKey(itemKey) return itemKey end
+
+FollowHook(C_AuctionHouse, "SendSearchQuery", SameKey)
+FollowHook(C_AuctionHouse, "SendSellSearchQuery", SameKey)
+-- The refresh button in Blizzard's window.
+FollowHook(C_AuctionHouse, "RefreshItemSearchResults", SameKey)
+FollowHook(C_AuctionHouse, "RefreshCommoditySearchResults", function(itemID)
+    return C_AuctionHouse.MakeItemKey(itemID)
+end)
+
+local events = CreateFrame("Frame")
+local hookedBrowse = false
+events:RegisterEvent("AUCTION_HOUSE_SHOW")
+events:RegisterEvent("AUCTION_HOUSE_CLOSED")
+events:SetScript("OnEvent", function(_, event)
+    if event == "AUCTION_HOUSE_SHOW" then
+        -- Clicking a search result, in case the window shows results it already has without a search.
+        -- AuctionHouseFrame is loaded on demand, so it's hooked here.
+        if not hookedBrowse and AuctionHouseFrame then
+            hookedBrowse = true
+            FollowHook(AuctionHouseFrame, "SelectBrowseResult", function(result) return result and result.itemKey end)
+        end
+        return
+    end
+    if openedByAuction and detail and detail.auction then frame:Hide() end
+    openedByAuction = false
+end)

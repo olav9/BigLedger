@@ -29,6 +29,7 @@ ns.debugMode = false
 local function Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
 end
+ns.Print = Print
 
 local function SafeString(v)
     if issecretvalue and issecretvalue(v) then return "SECRET" end
@@ -686,6 +687,7 @@ end
 function handlers.PLAYER_LOGIN()
     SaveEconomy()
     LearnFromBags()
+    ns.UpdateMinimapButton()
 end
 
 handlers.BAG_UPDATE_DELAYED = LearnFromBags
@@ -826,6 +828,8 @@ SlashCmdList.LEDGER = function(input)
         ns.ToggleWindow()
     elseif cmd == "list" then
         ListEntries(tonumber(rest) or 20)
+    elseif cmd == "minimap" then
+        ns.ToggleMinimapButton()
     elseif cmd == "probe" then
         Probe()
     elseif cmd == "debug" then
@@ -842,6 +846,6 @@ SlashCmdList.LEDGER = function(input)
         wipe(LedgerDB.debugLog)
         Print("debug log cleared")
     else
-        Print("/ledger (window) | list [N] | probe | debug | log clear")
+        Print("/ledger (window) | list [N] | minimap | probe | debug | log clear")
     end
 end
