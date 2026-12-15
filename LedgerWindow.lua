@@ -94,12 +94,13 @@ local categoryButton, categoryMenu
 local function Settings()
     LedgerDB.window = LedgerDB.window or {}
     local s = LedgerDB.window
-    s.period = s.period or "week"
+    s.period = s.period or "today"
     s.sort = s.sort or "recent"
     s.view = s.view or "item"
     if s.desc == nil then s.desc = true end
     if s.followAuction == nil then s.followAuction = true end  -- show the item open at the auction house
-    if s.useAuctionator == nil then s.useAuctionator = true end  -- prices the player's history lacks
+    if s.craftedOnly == nil then s.craftedOnly = true end  -- the crafting tab lists only items that were crafted
+    -- useAuctionator: prices the player's history lacks (off unless ticked)
     -- popupAuction: also open the window for it (off unless ticked)
     return s
 end

@@ -49,7 +49,7 @@ local open  -- item ID of the recipe page, or nil for the list
 
 local function Sort()
     local s = ui.Settings()
-    s.craftSort = s.craftSort or "margin"
+    s.craftSort = s.craftSort or "recent"
     if s.craftDesc == nil then s.craftDesc = true end
     return s
 end
@@ -117,19 +117,21 @@ local function IsActive(g, made)
 end
 
 local function BuildList(since)
-    local ever = ui.Settings().craftedOnly and ns.CraftTotals(0, ui.Settings().allChars)  -- nil or false: show all
+    local ever = ns.CraftTotals(0, ui.Settings().allChars)
+    local craftedOnly = ui.Settings().craftedOnly
     local crafted = ns.CraftedItems()
     local groups = ItemGroups(since, crafted)
     local prices = ns.PurchasePrices(since)
     local made = ns.CraftTotals(since, ui.Settings().allChars)
     local result = {}
     for itemID in pairs(crafted) do
-        local craft = (not ever or (ever[itemID] and IsActive(groups[itemID], made[itemID])))
+        local craft = (not craftedOnly or (ever[itemID] and IsActive(groups[itemID], made[itemID])))
             and ui.MatchesFilter({ itemID = itemID }) and ns.CraftCost(itemID, since, prices)
         if craft then
             local name, link = NameAndLink(itemID)
             local n = Numbers(itemID, groups[itemID] or ui.NewGroup(name, name), craft, made[itemID])
             n.itemID, n.name, n.link, n.item = itemID, name, link, name:lower()
+            n.recent = ever[itemID] and ever[itemID].last  -- at any time, not only in the period
             result[#result + 1] = n
         end
     end
@@ -264,7 +266,8 @@ local function RefreshList()
     local note = UpdateTotals(items)
     local approx
     for _, n in ipairs(items) do approx = approx or n.marketSale or n.craft.market end
-    return empty, format("%d craftable items", #items) .. (note and ("    " .. note) or "")
+    return empty, format("%d %s %s", #items, s.craftedOnly and "crafted" or "craftable", #items == 1 and "item" or "items")
+        .. (note and ("    " .. note) or "")
         .. (approx and "    ~ uses Auctionator's latest prices" or "")
 end
 
@@ -415,8 +418,9 @@ local function CreateList(headerY)
         h.text, h.sort = col.text, col.sort
         h:SetScript("OnClick", function()
             local s = Sort()
+            -- By default the item crafted last is on top.
             s.craftSort, s.craftDesc = ui.NextSorting(s.craftSort, s.craftDesc, col.sort, col.sort ~= "item",
-                "margin", true)
+                "recent", true)
             ns.RefreshWindow()
         end)
         headerButtons[#headerButtons + 1] = h

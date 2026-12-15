@@ -277,14 +277,15 @@ local function AddCraftResult(data)
     if ns.RefreshWindow then ns.RefreshWindow() end
 end
 
--- [itemID] = { crafts, made } since then, for this character or all on the same auction house.
+-- [itemID] = { crafts, made, last = time of the latest craft } since then, for this character or all on the same auction house.
 function ns.CraftTotals(since, allChars)
     local totals = {}
     for _, char in pairs(allChars and ns.EconomyCharacters() or { ns.char }) do
         for _, c in ipairs(char.crafts or {}) do
             if c.time >= since then
-                local t = totals[c.itemID] or { crafts = 0, made = 0 }
+                local t = totals[c.itemID] or { crafts = 0, made = 0, last = 0 }
                 t.crafts, t.made = t.crafts + c.crafts, t.made + c.made
+                t.last = max(t.last, c.last or c.time)
                 totals[c.itemID] = t
             end
         end
