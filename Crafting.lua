@@ -106,16 +106,18 @@ local function PurchasePrices(since)
     for id, r in pairs(recent) do prices[id] = { unit = r.price / r.count } end
     return prices
 end
+ns.PurchasePrices = PurchasePrices
 
 -- The cheapest recipe for the item, preferring one whose ingredients all have a price.
 -- visiting holds the items being worked out, so recipes that make each other don't loop.
-local function CostOf(itemID, prices, visiting)
+-- only: a recipe ID, to use that one.
+local function CostOf(itemID, prices, visiting, only)
     if visiting[itemID] then return end
     visiting[itemID] = true
     local best
-    for _, recipe in pairs(LedgerDB.recipes or {}) do
-        if recipe.item == itemID then
-            local result = { total = 0, unknown = 0, parts = {}, min = recipe.min, max = recipe.max }
+    for recipeID, recipe in pairs(LedgerDB.recipes or {}) do
+        if recipe.item == itemID and (not only or recipeID == only) then
+            local result = { recipeID = recipeID, total = 0, unknown = 0, parts = {}, min = recipe.min, max = recipe.max }
             for _, reagent in ipairs(recipe.reagents) do
                 local part = { itemID = reagent.id, count = reagent.count }
                 local price = prices[reagent.id]
@@ -146,10 +148,18 @@ end
 
 -- What crafting one of the item costs at the prices paid since that time, or nil without a known recipe: { unit = copper each,
 -- total = copper per craft, min, max = items per craft, unknown = ingredients without a price,
--- parts = { { itemID, count, unit, older, vendor, crafted }, ... } }.
-function ns.CraftCost(itemID, since)
+-- parts = { { itemID, count, unit, older, vendor, crafted }, ... }, recipeID }.
+-- prices: from ns.PurchasePrices(since), to reuse them for many items. only: the recipe to use.
+function ns.CraftCost(itemID, since, prices, only)
     if not (itemID and LedgerDB and LedgerDB.recipes and next(LedgerDB.recipes)) then return end
-    return CostOf(itemID, PurchasePrices(since), {})
+    return CostOf(itemID, prices or PurchasePrices(since), {}, only)
+end
+
+-- [itemID] = true for every item a known recipe makes.
+function ns.CraftedItems()
+    local items = {}
+    for _, recipe in pairs(LedgerDB.recipes or {}) do items[recipe.item] = true end
+    return items
 end
 
 -- Opens the profession window on the item's recipe. Returns false if no recipe for it is known at all.

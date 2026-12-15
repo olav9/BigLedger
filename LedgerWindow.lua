@@ -66,9 +66,15 @@ local Refresh  -- defined below; the row handlers call it
 local detail, detailBar, detailScroll, detailContent, detailTotals
 local detailHeaders, detailRows = {}, {}
 local listParts, detailParts = {}, {}  -- the frames that only belong to one of the two screens
-local commonParts = {}                 -- those on both, but not on the options tab
+local commonParts = {}                 -- those on both and on the crafting tab
+local filterParts = {}                 -- the search box and category button: on both tabs' lists
 
-local tab = "ledger"  -- or "options"
+local TABS = {
+    { key = "ledger", text = "Ledger" },
+    { key = "crafting", text = "Crafting" },  -- CraftingTab.lua
+    { key = "options", text = "Options" },
+}
+local tab = "ledger"
 local optionsPage
 
 local auctionItem              -- item key last opened at the auction house, until it closes
@@ -200,10 +206,10 @@ local function MatchesFilter(e)
     return true
 end
 
--- The categories found in the period, as menu options: each class, then its subclasses if it has several.
-local function CategoryOptions(since, allChars)
+-- The categories of the entries in the period, as menu options: each class, then its subclasses if it has several.
+local function CategoryOptions(entries, since)
     local classes, byID = {}, {}
-    for _, e in ipairs(SourceEntries(allChars)) do
+    for _, e in ipairs(entries) do
         local info = (e.time or 0) >= since and ItemClass(e)
         if info then
             local c = byID[info.class]
@@ -384,13 +390,23 @@ local function AddStat(label, value)
     GameTooltip:AddDoubleLine(label, value, GREY, GREY, GREY, 1, 1, 1)
 end
 
+-- An amount worked out from the craft's ingredients, with how many of those have no price.
+local function CostText(copper, craft)
+    if craft.unknown == 0 then return ns.Money(copper) end
+    local unknown = format("|cffa0a0a0%d unknown|r", craft.unknown)
+    return craft.unknown < #craft.parts and (ns.Money(copper) .. " + " .. unknown) or unknown
+end
+
+local function PeriodLabel(period)
+    for _, p in ipairs(PERIODS) do
+        if p.key == period then return p.long end
+    end
+end
+
 -- The crafting cost of one item, "58s 58c" or "4s 36c + 1 unknown", and the margin: the average
 -- auction house sale after the cut, minus that cost. No margin without sales or with unknown prices.
 local function CraftTexts(g, craft)
-    local cost = craft.unknown < #craft.parts and ns.Money(craft.unit) or nil
-    if craft.unknown > 0 then
-        cost = (cost and (cost .. " + ") or "") .. format("|cffa0a0a0%d unknown|r", craft.unknown)
-    end
+    local cost = CostText(craft.unit, craft)
     local margin = craft.unknown == 0 and g.ahSold > 0 and SignedMoney(g.ahEarned / g.ahSold - craft.unit) or nil
     return cost, margin
 end
@@ -401,15 +417,11 @@ end
 local function CraftWindows(g, itemID, period)
     local craft = ns.CraftCost(itemID, PeriodStart(period))
     if not craft then return end
-    local label
-    for _, p in ipairs(PERIODS) do
-        if p.key == period then label = p.long end
-    end
     local cost, margin = CraftTexts(g, craft)
-    local windows = { { label = label, craft = craft, cost = cost, margin = margin } }
+    local windows = { { label = PeriodLabel(period), craft = craft, cost = cost, margin = margin } }
 
     local since = time() - CRAFT_DAYS * 86400
-    craft = ns.CraftCost(itemID, since)
+    craft = ns.CraftCost(itemID, since, nil, craft.recipeID)
     cost, margin = CraftTexts(ItemGroup(itemID, g.name, true, since, Settings().allChars), craft)
     windows[2] = { label = format("Last %d days", CRAFT_DAYS), craft = craft, cost = cost, margin = margin }
     return windows
@@ -643,7 +655,7 @@ end
 
 local function UpdateButtons()
     local s = Settings()
-    local period = detail and detail.period or s.period
+    local period = tab == "ledger" and detail and detail.period or s.period
     local view = detail and detail.auction and "item" or s.view
     for _, b in ipairs(periodButtons) do
         if b.key == period then b:LockHighlight() else b:UnlockHighlight() end
@@ -752,12 +764,18 @@ Refresh = function()
     if not (frame and frame:IsShown() and ns.char) then return end
     local s = Settings()
     local byDay = s.view == "day"
-    local options = tab == "options"
+    local ledger, crafting, options = tab == "ledger", tab == "crafting", tab == "options"
+    local filters = (ledger and not detail) or (crafting and not ns.CraftingTab.InRecipe())
     for _, part in ipairs(commonParts) do part:SetShown(not options) end
-    for _, part in ipairs(listParts) do part:SetShown(not options and not detail) end
-    for _, part in ipairs(detailParts) do part:SetShown(not options and detail ~= nil) end
+    for _, part in ipairs(viewButtons) do part:SetShown(ledger) end
+    for _, part in ipairs(filterParts) do part:SetShown(filters) end
+    for _, part in ipairs(listParts) do part:SetShown(ledger and not detail) end
+    for _, part in ipairs(detailParts) do part:SetShown(ledger and detail ~= nil) end
+    ns.CraftingTab.SetShown(crafting)
     optionsPage:SetShown(options)
-    PanelTemplates_SetTab(frame, options and 2 or 1)
+    for i, t in ipairs(TABS) do
+        if t.key == tab then PanelTemplates_SetTab(frame, i) end
+    end
     if options then
         emptyText:Hide()
         statsLine:SetText("")
@@ -766,6 +784,13 @@ Refresh = function()
         return
     end
     UpdateButtons()
+    if crafting then
+        local empty, stats = ns.CraftingTab.Refresh()
+        emptyText:SetText(empty or "")
+        emptyText:SetShown(empty ~= nil)
+        statsLine:SetText(stats or "")
+        return
+    end
     if detail and detail.auction then
         local key = detail.auction
         local name, link = AuctionItemName(key)
@@ -835,7 +860,9 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
         b.key = item.key
         b:SetScript("OnClick", function()
             -- Switching views leaves the transactions screen; so does the period for a single day.
-            if settingKey == "view" or (Settings().view == "day" and not (detail and detail.auction)) then
+            if tab ~= "ledger" then
+                -- The crafting tab only shares the period.
+            elseif settingKey == "view" or (Settings().view == "day" and not (detail and detail.auction)) then
                 detail = nil
             elseif detail then
                 detail.period = nil
@@ -844,7 +871,7 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
             Refresh()
         end)
         buttons[#buttons + 1] = b
-        commonParts[#commonParts + 1] = b
+        if buttons ~= viewButtons then commonParts[#commonParts + 1] = b end
         prev = b
     end
     return prev
@@ -867,6 +894,7 @@ end
 
 local function FilterChanged()
     scroll:SetVerticalScroll(0)
+    ns.CraftingTab.ScrollToTop()
     Refresh()
 end
 
@@ -910,7 +938,8 @@ local function ToggleCategoryMenu()
         return
     end
     local s = Settings()
-    local options = CategoryOptions(PeriodStart(s.period), s.allChars)
+    local entries = tab == "crafting" and ns.CraftingTab.Items() or SourceEntries(s.allChars)
+    local options = CategoryOptions(entries, PeriodStart(s.period))
     local menu, buttons = categoryMenu.menu, categoryMenu.buttons
     for i, option in ipairs(options) do
         local b = buttons[i]
@@ -949,8 +978,8 @@ local function ToggleCategoryMenu()
     categoryMenu:Show()
 end
 
-local function CreateScrollList(headerY)
-    local list = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
+local function CreateScrollList(headerY, parent)
+    local list = CreateFrame("ScrollFrame", nil, parent or frame, "UIPanelScrollFrameTemplate")
     list:SetPoint("TOPLEFT", 12, headerY - 22)
     list:SetPoint("BOTTOMRIGHT", -32, 60)
     local child = CreateFrame("Frame", nil, list)
@@ -1017,8 +1046,34 @@ local function CreateFilters(y)
 
     categoryMenu = CreateCategoryMenu()
     categoryButton:SetScript("OnClick", ToggleCategoryMenu)
-    listParts[#listParts + 1] = search
-    listParts[#listParts + 1] = categoryButton
+    filterParts[#filterParts + 1] = search
+    filterParts[#filterParts + 1] = categoryButton
+end
+
+-- A button over an item's icon and name in a bar: hovering shows the item's own tooltip, and shift- and
+-- ctrl-click work as on the rows. getItem returns the item ID and link, either may be nil.
+local function CreateItemButton(bar, icon, title, getItem)
+    local button = CreateFrame("Button", nil, bar)
+    button:SetHeight(24)
+    button:SetPoint("LEFT", icon, "LEFT")
+    button:SetPoint("RIGHT", title, "RIGHT")
+    button:SetScript("OnEnter", function(self)
+        local itemID, link = getItem()
+        if not (itemID or link) then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT", 24, 0)
+        if link then GameTooltip:SetHyperlink(link) else GameTooltip:SetItemByID(itemID) end
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", GameTooltip_Hide)
+    button:SetScript("OnClick", function()
+        local itemID, link = getItem()
+        if IsModifiedClick("CHATLINK") then
+            LinkInChat(link or select(2, ns.ItemInfo(itemID)))
+        elseif IsControlKeyDown() then
+            ns.OpenCraft(itemID)
+        end
+    end)
+    return button
 end
 
 -- The transactions screen: a bar with Back and the item (in place of the filters), its own headers,
@@ -1038,27 +1093,9 @@ local function CreateDetail(barY, headerY)
     detailBar.icon:SetPoint("LEFT", back, "RIGHT", 12, 0)
     detailBar.title = detailBar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 
-    -- Over the icon and name: the item's own tooltip, and shift- and ctrl-click work as on the rows.
-    local item = CreateFrame("Button", nil, detailBar)
-    item:SetHeight(24)
-    item:SetPoint("LEFT", detailBar.icon, "LEFT")
-    item:SetPoint("RIGHT", detailBar.title, "RIGHT")
-    item:SetScript("OnEnter", function(self)
-        if not (detail and (detail.link or detail.itemID)) then return end
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT", 24, 0)
-        if detail.link then GameTooltip:SetHyperlink(detail.link) else GameTooltip:SetItemByID(detail.itemID) end
-        GameTooltip:Show()
+    detailBar.item = CreateItemButton(detailBar, detailBar.icon, detailBar.title, function()
+        if detail then return detail.itemID, detail.link end
     end)
-    item:SetScript("OnLeave", GameTooltip_Hide)
-    item:SetScript("OnClick", function()
-        if not detail then return end
-        if IsModifiedClick("CHATLINK") then
-            LinkInChat(detail.link or select(2, ns.ItemInfo(detail.itemID)))
-        elseif IsControlKeyDown() then
-            ns.OpenCraft(detail.itemID)
-        end
-    end)
-    detailBar.item = item
 
     -- Crafting cost and margin at the right end; hovering lists the ingredients.
     local craftBox = CreateFrame("Frame", nil, detailBar)
@@ -1187,7 +1224,7 @@ end
 -- The tabs under the window. PanelTemplates_SetTab finds them by name.
 local function CreateTabs()
     local prev
-    for i, info in ipairs({ { key = "ledger", text = "Ledger" }, { key = "options", text = "Options" } }) do
+    for i, info in ipairs(TABS) do
         local b = CreateFrame("Button", "LedgerFrameTab" .. i, frame, "PanelTabButtonTemplate")
         b:SetID(i)
         b:SetText(info.text)
@@ -1199,7 +1236,7 @@ local function CreateTabs()
         PanelTemplates_TabResize(b, 0)
         prev = b
     end
-    PanelTemplates_SetNumTabs(frame, 2)
+    PanelTemplates_SetNumTabs(frame, #TABS)
     frame:SetClampRectInsets(0, 0, 0, -30)  -- keeps the tabs on the screen too
 end
 
@@ -1285,6 +1322,7 @@ local function CreateWindow()
     statsLine:SetTextColor(GREY, GREY, GREY)
     statsLine:SetJustifyH("LEFT")
 
+    ns.CraftingTab.Create(frame, -57, headerY)
     CreateOptions(headerY)
     CreateTabs()
 
@@ -1296,11 +1334,24 @@ local function CreateWindow()
         categoryMenu:Hide()
         -- The window always opens on the list, or on the item open at the auction house.
         detail = nil
+        ns.CraftingTab.Reset()
         tab = "ledger"
         openedByAuction = false
     end)
     frame:Hide()
 end
+
+-- Shared with CraftingTab.lua.
+ns.ui = {
+    WIDTH = WIDTH, ROW_HEIGHT = ROW_HEIGHT, ICON_SIZE = ICON_SIZE, DASH = DASH, CRAFT_DAYS = CRAFT_DAYS,
+    Settings = Settings, PeriodStart = PeriodStart, PeriodLabel = PeriodLabel,
+    SourceEntries = SourceEntries, MatchesFilter = MatchesFilter, NewGroup = NewGroup, AddToGroup = AddToGroup,
+    SellThrough = SellThrough, CraftWindows = CraftWindows,
+    Icon = Icon, SignedMoney = SignedMoney, CountText = CountText, CostText = CostText, StatsText = StatsText,
+    ShowCraftTooltip = ShowCraftTooltip, LinkInChat = LinkInChat,
+    CreateCells = CreateCells, CreateRowFrame = CreateRowFrame, CreateScrollList = CreateScrollList,
+    CreateItemButton = CreateItemButton,
+}
 
 function ns.ToggleWindow()
     if not frame then CreateWindow() end

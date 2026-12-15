@@ -10,4 +10,5 @@ Ledger.lua
 Vendor.lua
 Crafting.lua
 LedgerWindow.lua
+CraftingTab.lua
 MinimapButton.lua
