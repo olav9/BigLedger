@@ -93,6 +93,17 @@ BigLedger is a World of Warcraft addon that tracks auction house purchases and s
 
 Planned work is in `BACKLOG.md`, mainly tracking where items go (used, crafted, vendored, mailed, traded, deleted) and crafting cost.
 
+## Releases and CI
+
+Taken from ManaMaster: GitHub Actions with the BigWigs packager, pinned to commit SHAs.
+
+- **CI** (`.github/workflows/ci.yml`, on pushes to main and pull requests): `scripts/check.sh`, a trial package (`packager -d`, no upload) and `scripts/validate-package.sh` on the zip. This machine has no Lua, so CI's `luac -p` is the only syntax check.
+- **Release** (`.github/workflows/release.yml`, on tags `v*`): the same checks, then the real packager run: CurseForge and a GitHub release. It uploads to CurseForge only with `## X-Curse-Project-ID` in the TOC and the repository secret `CF_API_KEY`; otherwise it skips it. Wago likewise (`## X-Wago-ID`, `WAGO_API_TOKEN`). Never commit the keys.
+- **`scripts/check.sh [tag]`**: Lua syntax, every `.lua` file is in the TOC and the other way round, interface 16001, the version placeholder, and that every image the code or TOC names exists. With a tag: its format (`v1.2.3`, `-beta1`, `-alpha1`) and a `## <tag>` section in `CHANGELOG.md`.
+- **`scripts/validate-package.sh <zip>`**: the zip holds exactly the listed files. **Add a new addon file to its list**, or CI fails.
+- **`.pkgmeta`** leaves out the developer files and the icon's `.png` and `.svg`.
+- **Releasing:** add a `## vX.Y.Z` section to `CHANGELOG.md`, commit, tag `vX.Y.Z`, push both. The version in the game comes from the tag.
+
 ## Testing
 
 The addon folder must be named `BigLedger` inside the client's `Interface\AddOns\`. Use `/reload` after changes; new files or TOC changes need a client restart.

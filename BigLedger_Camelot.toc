@@ -1,10 +1,11 @@
 ## Interface: 16001
 ## Title: BigLedger
 ## Notes: Tracks what you buy and sell at the auction house and vendors.
-## Author: olsen
+## Author: olav9
 ## IconTexture: Interface\AddOns\BigLedger\Images\ledger_icon
 ## Version: @project-version@
 ## SavedVariables: BigLedgerDB
+## X-Source: https://github.com/olav9/BigLedger
 
 BigLedger.lua
 Vendor.lua

@@ -25,6 +25,3 @@ Anything left unexplained is recorded as "other", with the debug log showing wha
 - the profession API on Forever: Auctionator runs its retail crafting code there (`C_TradeSkillUI.GetRecipeSchematic` for reagents and amounts, `GetRecipeOutputItemData` for the product, with an `IsForever` branch that only skips crafting orders), and Syndicator listens to `TRADE_SKILL_ITEM_CRAFTED_RESULT`. Still to probe: what that event carries, and whether recipes are readable with the profession window closed;
 - whether casts and bag contents are readable in combat on Forever (ManaMaster reads casts, but items haven't been checked).
 
-## Smaller items
-
-- Packaging and CI like ManaMaster's (BigWigs packager, `check.sh`, `validate-package.sh`), once BigLedger has a CurseForge project.

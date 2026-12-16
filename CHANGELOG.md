@@ -1,0 +1,9 @@
+# BigLedger changelog
+
+## v0.9.0
+
+- First public release. BigLedger was called Ledger before this.
+- Auction house and vendor purchases and sales, with auction house cuts and lost deposits, per item or by day, week or month.
+- Crafting tab: what your recipes cost to make, what the items sell for and the margin.
+- Disenchanting tab: what each destroyed item cost and what its materials are worth.
+- Estimated prices can come from Auctionator, if it's installed. Choose it under Options.
