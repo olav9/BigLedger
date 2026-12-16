@@ -1,5 +1,5 @@
 -- The minimap icon: click opens the window, drag moves it, right-click has a menu to hide it.
--- /ledger minimap hides or shows it. Settings are account-wide, in BigLedgerDB.minimap.
+-- /bl minimap hides or shows it. Settings are account-wide, in BigLedgerDB.minimap.
 
 local _, ns = ...
 
@@ -110,10 +110,10 @@ function ns.SetMinimapButtonShown(shown)
     ns.UpdateMinimapButton()
 end
 
--- From the icon's menu or /ledger minimap; the window's options tab has a checkbox for it too.
+-- From the icon's menu or /bl minimap; the window's options tab has a checkbox for it too.
 function ns.ToggleMinimapButton()
     local shown = not ns.IsMinimapButtonShown()
     ns.SetMinimapButtonShown(shown)
     ns.RefreshWindow()
-    ns.Print(shown and "minimap icon shown." or "minimap icon hidden. /ledger minimap shows it again.")
+    ns.Print(shown and "minimap icon shown." or "minimap icon hidden. /bl minimap shows it again.")
 end

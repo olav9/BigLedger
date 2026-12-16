@@ -826,7 +826,7 @@ end
 -- Slash commands
 -------------------------------------------------------------------------------
 
-SLASH_BIGLEDGER1 = "/ledger"
+SLASH_BIGLEDGER1 = "/bl"
 SLASH_BIGLEDGER2 = "/bigledger"
 SlashCmdList.BIGLEDGER = function(input)
     local cmd, rest = (input or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
@@ -852,6 +852,6 @@ SlashCmdList.BIGLEDGER = function(input)
         wipe(BigLedgerDB.debugLog)
         Print("debug log cleared")
     else
-        Print("/ledger (window) | list [N] | minimap | probe | debug | log clear")
+        Print("/bl (window) | list [N] | minimap | probe | debug | log clear")
     end
 end

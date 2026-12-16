@@ -1,6 +1,6 @@
 -- The BigLedger window: entries grouped by item or by day, filtered to today, this week, this month or
 -- everything, for this character or all characters. Clicking a row opens its transactions.
--- Opened with /ledger. Loaded after BigLedger.lua;
+-- Opened with /bl. Loaded after BigLedger.lua;
 -- uses ns.EconomyCharacters, ns.char, ns.EntryName, ns.ItemIDFromLink, ns.ItemIDForName and ns.Money.
 
 local ADDON, ns = ...

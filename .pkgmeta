@@ -9,6 +9,7 @@ ignore:
     - BACKLOG.md
     - CLAUDE.md
     - Makefile
+    - README.md
     - scripts
     - Images/ledger_icon.png
     - Images/ledger_icon.svg

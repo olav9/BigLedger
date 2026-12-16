@@ -1,5 +1,9 @@
 # BigLedger changelog
 
+## v0.9.0-beta2
+
+- The commands are now `/bl` and `/bigledger`. `/ledger` no longer works.
+
 ## v0.9.0-beta1
 
 - First public beta. BigLedger was called Ledger before this.
