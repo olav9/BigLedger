@@ -1290,7 +1290,9 @@ end
 local LIST_ATLAS = "auctionhouse-background-index"
 
 local function StyleWindow(listTop)
-    if frame.SetPortraitToAsset then
+    if frame.SetPortraitTextureRaw then
+        frame:SetPortraitTextureRaw(ns.ICON)  -- already round
+    elseif frame.SetPortraitToAsset then
         frame:SetPortraitToAsset(ns.ICON)
     elseif ButtonFrameTemplate_HidePortrait then
         ButtonFrameTemplate_HidePortrait(frame)

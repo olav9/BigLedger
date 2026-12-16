@@ -3,7 +3,7 @@
 
 local _, ns = ...
 
-local ICON = ns.ICON
+local ICON = ns.ICON_SMALL
 local DEFAULT_ANGLE = 200  -- degrees: 0 is right, counterclockwise
 
 local button
@@ -60,7 +60,6 @@ local function CreateButton()
     local icon = button:CreateTexture(nil, "ARTWORK")
     icon:SetSize(17, 17)
     icon:SetTexture(ICON)
-    icon:SetTexCoord(0.05, 0.95, 0.05, 0.95)
     icon:SetPoint("TOPLEFT", 7, -6)
 
     local border = button:CreateTexture(nil, "OVERLAY")

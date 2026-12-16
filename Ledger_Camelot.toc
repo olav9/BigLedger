@@ -2,7 +2,7 @@
 ## Title: Ledger
 ## Notes: Tracks what you buy and sell at the auction house and vendors.
 ## Author: olsen
-## IconTexture: Interface\Icons\INV_Misc_Book_10
+## IconTexture: Interface\AddOns\Ledger\Images\ledger_icon
 ## Version: @project-version@
 ## SavedVariables: LedgerDB
 
