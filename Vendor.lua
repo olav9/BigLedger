@@ -6,12 +6,13 @@
 -- listed price, so a purchase that failed (full bags, no money) records nothing.
 --
 -- Sales: every sold item goes to the end of the vendor's buyback list, with its count and price. New rows
--- there are the sales, however the item was sold. Buying one back undoes its sale.
+-- there are the sales, however the item was sold. Buying one back undoes its sale, once the item is in the bags.
 
 local ADDON, ns = ...
 
 local CLOSE_GRACE = 2    -- seconds after the vendor closes for the last bag update to arrive
 local SELL_WINDOW = 10   -- seconds after a sell action that new buyback rows count as sales
+local RETURN_WINDOW = 10 -- seconds after a buyback for the item to arrive
 
 local isOpen = false
 local visit = 0          -- counts vendor visits, so an old visit's close timer can't end a new one
@@ -19,7 +20,8 @@ local vendorName
 local watched = {}       -- [itemID] = { link, unitPrice, have }: items being bought, and their last count
 local visitEntries = {}  -- [kind:itemID:unitPrice] = entry: repeat buys and sales in one visit share an entry
 local buyback = {}       -- the buyback list as last seen: { price, count, link, itemID }, oldest first
-local pendingBuyback     -- index the player is buying back
+local returning = {}     -- [itemID] = { have, items }: items being bought back, and their last count in the bags
+local lastBuyback = -math.huge
 local lastSell = -math.huge
 
 -------------------------------------------------------------------------------
@@ -76,7 +78,9 @@ local function ReadBuyback()
     for i = 1, n do
         local _, _, price, count = GetBuybackItemInfo(i)
         local link = GetBuybackItemLink and GetBuybackItemLink(i)
-        list[i] = { price = price or 0, count = count or 1, link = link, itemID = ns.ItemIDFromLink(link) }
+        local itemID = ns.ItemIDFromLink(link)
+            or (C_MerchantFrame and C_MerchantFrame.GetBuybackItemID and C_MerchantFrame.GetBuybackItemID(i))
+        list[i] = { price = price or 0, count = count or 1, link = link, itemID = itemID }
     end
     return list
 end
@@ -136,6 +140,23 @@ end
 -- Noticing purchases and sales
 -------------------------------------------------------------------------------
 
+-- Runs before CheckPurchases, so an item coming back isn't taken for a purchase.
+local function CheckReturns()
+    for itemID, r in pairs(returning) do
+        local have = ItemCount(itemID)
+        local gained = have - r.have
+        while r.items[1] and gained >= r.items[1].count do
+            local item = table.remove(r.items, 1)
+            gained = gained - item.count
+            local w = watched[itemID]
+            if w then w.have = w.have + item.count end
+            UndoSale(item)
+        end
+        r.have = have - max(0, gained)
+        if not r.items[1] or GetTime() - r.time > RETURN_WINDOW then returning[itemID] = nil end
+    end
+end
+
 local function CheckPurchases()
     for itemID, w in pairs(watched) do
         local have = ItemCount(itemID)
@@ -147,24 +168,24 @@ end
 
 local function CheckSales()
     local list = ReadBuyback()
-    -- A closed vendor may report an empty list.
-    if #list == 0 and not pendingBuyback then return end
-    if pendingBuyback and #list < #buyback then
-        local item = table.remove(buyback, pendingBuyback)
-        pendingBuyback = nil
-        if item then UndoSale(item) end
-    end
+    -- A closed vendor may report an empty list; otherwise only buying back the last row empties it.
+    if #list == 0 and GetTime() - lastBuyback > RETURN_WINDOW then return end
 
-    -- The list keeps its newest rows, so what was seen before is the longest end of the old list
-    -- that the new one starts with. Everything after it is new.
-    local known = 0
-    for length = min(#buyback, #list), 1, -1 do
-        local same = true
-        for i = 1, length do
-            local old, new = buyback[#buyback - length + i], list[i]
-            if old.price ~= new.price or old.count ~= new.count then same = false break end
+    -- Rows leave the list when they're bought back, or from the start when it's full, and new ones go to the
+    -- end. So the rows seen before are those that still follow the old list's order, and the rest are new.
+    local known, at = 0, 0
+    for i, new in ipairs(list) do
+        local match
+        for j = at + 1, #buyback do
+            local old = buyback[j]
+            if old.price == new.price and old.count == new.count
+                and (not old.itemID or not new.itemID or old.itemID == new.itemID) then
+                match = j
+                break
+            end
         end
-        if same then known = length break end
+        if not match then break end
+        known, at = i, match
     end
     if known < #list and GetTime() - lastSell <= SELL_WINDOW then
         for i = known + 1, #list do
@@ -182,6 +203,7 @@ end
 
 local function OnUpdate()
     if not (isOpen and ns.char) then return end
+    CheckReturns()
     CheckPurchases()
     CheckSales()
 end
@@ -219,11 +241,19 @@ end
 
 local function OnBuyback(index)
     if not isOpen then return end
-    pendingBuyback = index
-    -- The item coming back isn't a purchase.
-    local item = buyback[index]
-    local w = item and item.itemID and watched[item.itemID]
-    if w then w.have = w.have + item.count end
+    lastBuyback = GetTime()
+    -- The list as it is now, unless the row has already left it.
+    local list = ReadBuyback()
+    local item = #list < #buyback and buyback[index] or list[index]
+    ns.Debug("vendor buying back", index, item and item.link, "rows", #list, "seen", #buyback)
+    if not item or not item.itemID then return end
+    local r = returning[item.itemID]
+    if not r then
+        r = { have = ItemCount(item.itemID), items = {} }
+        returning[item.itemID] = r
+    end
+    r.time = GetTime()
+    table.insert(r.items, item)
 end
 
 local function Hook(owner, name, fn)
@@ -251,8 +281,8 @@ local function StartVisit()
     isOpen = true
     wipe(watched)
     wipe(visitEntries)
-    pendingBuyback = nil
-    lastSell = -math.huge
+    wipe(returning)
+    lastSell, lastBuyback = -math.huge, -math.huge
     buyback = ReadBuyback()  -- sold on earlier visits
     local name = UnitName("npc")
     vendorName = not (issecretvalue and issecretvalue(name)) and name or nil
