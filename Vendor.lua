@@ -1,4 +1,4 @@
--- Vendor purchases and sales. Loaded after Ledger.lua; uses ns.AddEntry, ns.RemoveEntry, ns.ItemInfo,
+-- Vendor purchases and sales. Loaded after BigLedger.lua; uses ns.AddEntry, ns.RemoveEntry, ns.ItemInfo,
 -- ns.ItemIDFromLink and ns.Debug.
 --
 -- Purchases: hooking BuyMerchantItem (or PickupMerchantItem, for dragging an item off the vendor) starts
@@ -49,12 +49,12 @@ local function MerchantItemID(index)
         or ns.ItemIDFromLink(GetMerchantItemLink and GetMerchantItemLink(index))
 end
 
--- Remembers what the vendor charges per unit (LedgerDB.vendorPrices, account-wide), for the crafting
+-- Remembers what the vendor charges per unit (BigLedgerDB.vendorPrices, account-wide), for the crafting
 -- cost of ingredients the player hasn't bought. Limited stock is left out: it can't be relied on.
 local function LearnPrices()
-    if not LedgerDB then return end
-    LedgerDB.vendorPrices = LedgerDB.vendorPrices or {}
-    local prices, changed = LedgerDB.vendorPrices, 0
+    if not BigLedgerDB then return end
+    BigLedgerDB.vendorPrices = BigLedgerDB.vendorPrices or {}
+    local prices, changed = BigLedgerDB.vendorPrices, 0
     for index = 1, GetMerchantNumItems and GetMerchantNumItems() or 0 do
         local price, stackCount, extendedCost, stock = MerchantItem(index)
         local itemID = MerchantItemID(index)

@@ -1,4 +1,4 @@
--- Ledger: tracks auction house purchases, sales and listings. Vendors are in Vendor.lua.
+-- BigLedger: tracks auction house purchases, sales and listings. Vendors are in Vendor.lua.
 --
 -- Two sources:
 --   * Live, at the auction house (retail C_AuctionHouse API):
@@ -15,14 +15,14 @@
 
 local ADDON, ns = ...
 
-local PREFIX = "|cffe6c35cLedger|r: "
+local PREFIX = "|cffe6c35cBigLedger|r: "
 local DEBUG_LOG_MAX = 5000
 local MAIL_DAYS = 30         -- auction house mail expires 30 days after it arrives
 local CONFIRM_DEDUPE = 0.3   -- seconds: the two "auction created" signals for one post
 
 ns.debugMode = false
-ns.ICON = "Interface\\AddOns\\Ledger\\Images\\ledger_icon_round"         -- the window's round portrait
-ns.ICON_SMALL = "Interface\\AddOns\\Ledger\\Images\\ledger_icon_small"  -- the minimap icon
+ns.ICON = "Interface\\AddOns\\BigLedger\\Images\\ledger_icon_round"         -- the window's round portrait
+ns.ICON_SMALL = "Interface\\AddOns\\BigLedger\\Images\\ledger_icon_small"  -- the minimap icon
 
 -------------------------------------------------------------------------------
 -- Helpers
@@ -39,8 +39,8 @@ local function SafeString(v)
 end
 
 local function AppendDebugLog(msg)
-    if not LedgerDB then return end
-    local log = LedgerDB.debugLog
+    if not BigLedgerDB then return end
+    local log = BigLedgerDB.debugLog
     log[#log + 1] = format("%s %.3f %s", date("%H:%M:%S"), GetTime(), msg)
     while #log > DEBUG_LOG_MAX do table.remove(log, 1) end
 end
@@ -95,17 +95,17 @@ local function ItemIDFromLink(link)
 end
 ns.ItemIDFromLink = ItemIDFromLink
 
--- Item IDs by name (account-wide, LedgerDB.itemIDs). Sale mails only carry a name, and a name
--- only resolves through the item cache, so IDs are learned from every link Ledger sees.
+-- Item IDs by name (account-wide, BigLedgerDB.itemIDs). Sale mails only carry a name, and a name
+-- only resolves through the item cache, so IDs are learned from every link BigLedger sees.
 local function LearnItem(name, itemID)
-    if LedgerDB and type(name) == "string" and type(itemID) == "number" then
-        LedgerDB.itemIDs[name] = itemID
+    if BigLedgerDB and type(name) == "string" and type(itemID) == "number" then
+        BigLedgerDB.itemIDs[name] = itemID
     end
 end
 
 local function ItemIDForName(name)
-    if not (name and LedgerDB) then return end
-    local id = LedgerDB.itemIDs[name]
+    if not (name and BigLedgerDB) then return end
+    local id = BigLedgerDB.itemIDs[name]
     if id then return id end
     local _, link = ItemInfo(name)
     id = ItemIDFromLink(link)
@@ -209,7 +209,7 @@ end
 -- Characters that haven't logged in since the economy was saved are left out.
 function ns.EconomyCharacters()
     local list = {}
-    for key, char in pairs(LedgerDB.characters) do
+    for key, char in pairs(BigLedgerDB.characters) do
         if char == ns.char or (char.economy and char.economy == ns.char.economy) then
             list[key] = char
         end
@@ -218,16 +218,16 @@ function ns.EconomyCharacters()
 end
 
 local function InitDB()
-    LedgerDB = LedgerDB or {}
-    LedgerDB.characters = LedgerDB.characters or {}
-    LedgerDB.debugLog = LedgerDB.debugLog or {}
-    LedgerDB.itemIDs = LedgerDB.itemIDs or {}
+    BigLedgerDB = BigLedgerDB or {}
+    BigLedgerDB.characters = BigLedgerDB.characters or {}
+    BigLedgerDB.debugLog = BigLedgerDB.debugLog or {}
+    BigLedgerDB.itemIDs = BigLedgerDB.itemIDs or {}
     local key = CharacterKey()
-    local char = LedgerDB.characters[key] or {}
+    local char = BigLedgerDB.characters[key] or {}
     char.entries = char.entries or {}
-    LedgerDB.characters[key] = char
+    BigLedgerDB.characters[key] = char
     ns.char = char
-    ns.debugMode = LedgerDB.debugMode or false
+    ns.debugMode = BigLedgerDB.debugMode or false
 end
 
 -- Adds an entry, keeping the list sorted by time (mail entries can be dated in the past).
@@ -553,7 +553,7 @@ local function RecordReturn(i)
     pending[i] = true
     local name = mail.attachName or mail.returnName
     local count = mail.returnCount or mail.attachCount or 1
-    -- Only the share of listings Ledger saw is known; units listed before tracking add nothing.
+    -- Only the share of listings BigLedger saw is known; units listed before tracking add nothing.
     local deposit, matched = CloseListings(name, count)
     AddEntry({
         kind = mail.returnKind, source = "mail",
@@ -704,7 +704,7 @@ function handlers.BANKFRAME_OPENED()
     RefreshSoon()
 end
 
--- An item the game showed or loaded: if its name is one Ledger couldn't resolve, learn its ID.
+-- An item the game showed or loaded: if its name is one BigLedger couldn't resolve, learn its ID.
 -- If the item isn't cached yet, GET_ITEM_INFO_RECEIVED calls this again once it is.
 local function LearnID(itemID)
     if type(itemID) ~= "number" or not next(unresolved) then return end
@@ -826,8 +826,9 @@ end
 -- Slash commands
 -------------------------------------------------------------------------------
 
-SLASH_LEDGER1 = "/ledger"
-SlashCmdList.LEDGER = function(input)
+SLASH_BIGLEDGER1 = "/ledger"
+SLASH_BIGLEDGER2 = "/bigledger"
+SlashCmdList.BIGLEDGER = function(input)
     local cmd, rest = (input or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
     if cmd == "" then
         ns.ToggleWindow()
@@ -839,7 +840,7 @@ SlashCmdList.LEDGER = function(input)
         Probe()
     elseif cmd == "debug" then
         ns.debugMode = not ns.debugMode
-        LedgerDB.debugMode = ns.debugMode
+        BigLedgerDB.debugMode = ns.debugMode
         local _, build, _, interface = GetBuildInfo()
         local _, class = UnitClass("player")
         local version = C_AddOns and C_AddOns.GetAddOnMetadata(ADDON, "Version")
@@ -848,7 +849,7 @@ SlashCmdList.LEDGER = function(input)
             SafeString(build), SafeString(interface), SafeString(version)))
         Print("debug " .. (ns.debugMode and "on" or "off"))
     elseif cmd == "log" and rest == "clear" then
-        wipe(LedgerDB.debugLog)
+        wipe(BigLedgerDB.debugLog)
         Print("debug log cleared")
     else
         Print("/ledger (window) | list [N] | minimap | probe | debug | log clear")

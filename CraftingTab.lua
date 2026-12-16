@@ -382,7 +382,7 @@ local function RefreshRecipe()
     local function Sold(n) return n.group.ahSold > 0 and tostring(n.group.ahSold) or ui.DASH end
     local function Sales(n) return n.sales and ns.Money(n.sales) or ui.DASH end
     AddRow(nil)
-    -- Every sale, whether or not Ledger saw the item being crafted, at the estimated cost each.
+    -- Every sale, whether or not BigLedger saw the item being crafted, at the estimated cost each.
     local function SoldCost(n) return n.profit and ui.SignedMoney(n.profit - n.sales) or ui.DASH end
     AddSummary("Sold", Sold(now), Sold(last))
     AddSummary("Net sales", Sales(now), Sales(last))

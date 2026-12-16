@@ -1,6 +1,6 @@
--- Ledger window: entries grouped by item or by day, filtered to today, this week, this month or
+-- The BigLedger window: entries grouped by item or by day, filtered to today, this week, this month or
 -- everything, for this character or all characters. Clicking a row opens its transactions.
--- Opened with /ledger. Loaded after Ledger.lua;
+-- Opened with /ledger. Loaded after BigLedger.lua;
 -- uses ns.EconomyCharacters, ns.char, ns.EntryName, ns.ItemIDFromLink, ns.ItemIDForName and ns.Money.
 
 local ADDON, ns = ...
@@ -94,8 +94,8 @@ local category           -- nil for all, or { class = classID, subclass = subCla
 local categoryButton, categoryMenu
 
 local function Settings()
-    LedgerDB.window = LedgerDB.window or {}
-    local s = LedgerDB.window
+    BigLedgerDB.window = BigLedgerDB.window or {}
+    local s = BigLedgerDB.window
     s.period = s.period or "today"
     s.sort = s.sort or "recent"
     s.view = s.view or "item"
@@ -1146,7 +1146,7 @@ local function CreateTotals(columns, parent)
 end
 
 local function CreateFilters(y)
-    local search = CreateFrame("EditBox", "LedgerSearchBox", frame, "SearchBoxTemplate")
+    local search = CreateFrame("EditBox", "BigLedgerSearchBox", frame, "SearchBoxTemplate")
     search:SetSize(220, 22)
     search:SetPoint("TOPLEFT", 18, y)
     search:SetAutoFocus(false)
@@ -1285,7 +1285,7 @@ local function CreateDetail(barY, headerY)
     end
 end
 
--- The modern window frame with Ledger's icon as its round portrait, and the auction house's own grey artwork behind
+-- The modern window frame with the addon's icon as its round portrait, and the auction house's own grey artwork behind
 -- the list (a flat grey if the client doesn't have it).
 local LIST_ATLAS = "auctionhouse-background-index"
 
@@ -1298,7 +1298,7 @@ local function StyleWindow(listTop)
         ButtonFrameTemplate_HidePortrait(frame)
     end
     if ButtonFrameTemplate_HideButtonBar then ButtonFrameTemplate_HideButtonBar(frame) end
-    if frame.SetTitle then frame:SetTitle("Ledger") end
+    if frame.SetTitle then frame:SetTitle("BigLedger") end
 
     local inset = frame.Inset or frame
     if frame.Inset then
@@ -1415,7 +1415,7 @@ end
 local function CreateTabs()
     local prev
     for i, info in ipairs(TABS) do
-        local b = CreateFrame("Button", "LedgerFrameTab" .. i, frame, "PanelTabButtonTemplate")
+        local b = CreateFrame("Button", "BigLedgerFrameTab" .. i, frame, "PanelTabButtonTemplate")
         b:SetID(i)
         b:SetText(info.text)
         if prev then b:SetPoint("LEFT", prev, "RIGHT", 3, 0) else b:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 11, 2) end
@@ -1462,7 +1462,7 @@ local function OpenIngredient(itemID, from, backTab)
 end
 
 local function CreateWindow()
-    frame = CreateFrame("Frame", "LedgerFrame", UIParent, "ButtonFrameTemplate")
+    frame = CreateFrame("Frame", "BigLedgerFrame", UIParent, "ButtonFrameTemplate")
     frame:SetSize(WIDTH, HEIGHT)
     frame:SetFrameStrata("HIGH")
     frame:SetClampedToScreen(true)
@@ -1480,7 +1480,7 @@ local function CreateWindow()
     else
         frame:SetPoint("CENTER")
     end
-    tinsert(UISpecialFrames, "LedgerFrame")  -- Escape closes it
+    tinsert(UISpecialFrames, "BigLedgerFrame")  -- Escape closes it
 
     CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", PORTRAIT_WIDTH, -30)
     local lastView = CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", PORTRAIT_WIDTH + 326, -30)

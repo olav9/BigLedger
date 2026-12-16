@@ -1,5 +1,5 @@
 -- The minimap icon: click opens the window, drag moves it, right-click has a menu to hide it.
--- /ledger minimap hides or shows it. Settings are account-wide, in LedgerDB.minimap.
+-- /ledger minimap hides or shows it. Settings are account-wide, in BigLedgerDB.minimap.
 
 local _, ns = ...
 
@@ -9,8 +9,8 @@ local DEFAULT_ANGLE = 200  -- degrees: 0 is right, counterclockwise
 local button
 
 local function Settings()
-    LedgerDB.minimap = LedgerDB.minimap or {}
-    return LedgerDB.minimap
+    BigLedgerDB.minimap = BigLedgerDB.minimap or {}
+    return BigLedgerDB.minimap
 end
 
 local function UpdatePosition()
@@ -37,13 +37,13 @@ local function ShowMenu(self)
     if not (MenuUtil and MenuUtil.CreateContextMenu) then return end
     GameTooltip:Hide()
     MenuUtil.CreateContextMenu(self, function(_, root)
-        root:CreateTitle("Ledger")
+        root:CreateTitle("BigLedger")
         root:CreateButton("Hide minimap icon", ns.ToggleMinimapButton)
     end)
 end
 
 local function CreateButton()
-    button = CreateFrame("Button", "LedgerMinimapButton", Minimap)
+    button = CreateFrame("Button", "BigLedgerMinimapButton", Minimap)
     button:SetSize(31, 31)
     button:SetFrameStrata("MEDIUM")
     button:SetFrameLevel(8)
@@ -82,7 +82,7 @@ local function CreateButton()
     button:SetScript("OnHide", StopDrag)
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("Ledger")
+        GameTooltip:AddLine("BigLedger")
         GameTooltip:AddLine("Click to open", 1, 1, 1)
         GameTooltip:AddLine("Right-click for options", 1, 1, 1)
         GameTooltip:AddLine("Drag to move", 0.7, 0.7, 0.7)
@@ -92,7 +92,7 @@ local function CreateButton()
 end
 
 -- Creates the icon the first time it's needed, so a hidden one costs nothing. Called at login,
--- once LedgerDB is loaded.
+-- once BigLedgerDB is loaded.
 function ns.UpdateMinimapButton()
     local shown = not Settings().hidden
     if shown and not button then CreateButton() end

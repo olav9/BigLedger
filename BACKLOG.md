@@ -27,4 +27,4 @@ Anything left unexplained is recorded as "other", with the debug log showing wha
 
 ## Smaller items
 
-- Packaging and CI like ManaMaster's (BigWigs packager, `check.sh`, `validate-package.sh`), once Ledger has a CurseForge project.
+- Packaging and CI like ManaMaster's (BigWigs packager, `check.sh`, `validate-package.sh`), once BigLedger has a CurseForge project.

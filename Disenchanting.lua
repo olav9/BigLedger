@@ -138,7 +138,7 @@ end
 
 -- The disenchanted items since then that pass the window's filters, one per name:
 -- { name, item (for sorting), itemID, link, count, recent, paid (each), costSource, cost, worth, profit, unpriced, materials }.
--- paid: the average purchase price, else the crafting cost if Ledger saw it being crafted, else what a vendor
+-- paid: the average purchase price, else the crafting cost if BigLedger saw it being crafted, else what a vendor
 -- would have paid for it (costSource "vendor value"), else nil, and then cost is 0. materials = { { itemID, count, unit, source, market }, ... }, the most valuable first; unit is what
 -- one is worth: the average sale after the cut, else the price source's (market), else what one costs to buy.
 -- unpriced counts the materials without any of those; with one, there's no profit.

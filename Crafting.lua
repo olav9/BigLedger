@@ -1,7 +1,7 @@
 -- Tracks what the player crafts, and estimates crafting cost from what the ingredients were bought for.
--- Loaded after Ledger.lua; provides ns.CraftCost(itemID, since) and ns.CraftTotals(since, allChars).
+-- Loaded after BigLedger.lua; provides ns.CraftCost(itemID, since) and ns.CraftTotals(since, allChars).
 --
--- Known recipes are saved account-wide (LedgerDB.recipes) when a profession window is open:
+-- Known recipes are saved account-wide (BigLedgerDB.recipes) when a profession window is open:
 -- [recipeID] = { item = outputItemID, min, max, reagents = { { id, count }, ... } }.
 -- The cost isn't part of Profit: the ingredients already count there as purchases.
 
@@ -46,7 +46,7 @@ end
 
 local function LearnRecipes()
     learnPending = false
-    if not (LedgerDB and C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic) then return end
+    if not (BigLedgerDB and C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic) then return end
     if C_TradeSkillUI.IsTradeSkillReady and not C_TradeSkillUI.IsTradeSkillReady() then return end
     -- Someone else's professions, opened from a chat link or the guild list.
     if C_TradeSkillUI.IsTradeSkillLinked and C_TradeSkillUI.IsTradeSkillLinked() then return end
@@ -54,7 +54,7 @@ local function LearnRecipes()
 
     local getIDs = C_TradeSkillUI.GetAllRecipeIDs or C_TradeSkillUI.GetFilteredRecipeIDs
     local ids = getIDs and getIDs() or {}
-    LedgerDB.recipes = LedgerDB.recipes or {}
+    BigLedgerDB.recipes = BigLedgerDB.recipes or {}
     local saved, skipped = 0, 0
     for _, recipeID in ipairs(ids) do
         if not learned[recipeID] then
@@ -62,7 +62,7 @@ local function LearnRecipes()
             if info and info.learned then
                 learned[recipeID] = true
                 local recipe = ReadRecipe(recipeID)
-                LedgerDB.recipes[recipeID] = recipe
+                BigLedgerDB.recipes[recipeID] = recipe
                 if recipe then saved = saved + 1 else skipped = skipped + 1 end
             end
         end
@@ -106,7 +106,7 @@ local function PurchasePrices(since)
         end
     end
     for id, o in pairs(older) do prices[id] = { unit = o.unit, older = true } end
-    for id, unit in pairs(LedgerDB.vendorPrices or {}) do prices[id] = { unit = unit, vendor = true } end
+    for id, unit in pairs(BigLedgerDB.vendorPrices or {}) do prices[id] = { unit = unit, vendor = true } end
     for id, r in pairs(recent) do prices[id] = { unit = r.price / r.count } end
     return prices
 end
@@ -122,7 +122,7 @@ ns.PRICE_SOURCES = {
             return api and api.GetAuctionPriceByItemID and true or false
         end,
         -- The lowest price at its latest scan.
-        price = function(itemID) return Auctionator.API.v1.GetAuctionPriceByItemID("Ledger", itemID) end },
+        price = function(itemID) return Auctionator.API.v1.GetAuctionPriceByItemID("BigLedger", itemID) end },
 }
 
 -- The chosen price source, or nil with none or when its addon isn't loaded.
@@ -164,7 +164,7 @@ end
 
 -- An ingredient's price from the source, or a vendor's if that's lower. nil if it wasn't scanned.
 local function ScannedPrice(itemID)
-    local market, vendor = ns.MarketPrice(itemID), (LedgerDB.vendorPrices or {})[itemID]
+    local market, vendor = ns.MarketPrice(itemID), (BigLedgerDB.vendorPrices or {})[itemID]
     if vendor and market and vendor <= market then return { unit = vendor, vendor = true } end
     return market and { unit = market, market = true } or nil
 end
@@ -178,7 +178,7 @@ local function MeasuredYield(recipeID)
         yields = {}
         for _, char in pairs(ns.EconomyCharacters()) do
             for _, c in ipairs(char.crafts or {}) do
-                local known = LedgerDB.recipes[c.recipeID]
+                local known = BigLedgerDB.recipes[c.recipeID]
                 if known and c.made >= c.crafts * known.min then
                     local y = yields[c.recipeID] or { crafts = 0, made = 0 }
                     y.crafts, y.made = y.crafts + c.crafts, y.made + c.made
@@ -198,7 +198,7 @@ local function CostOf(itemID, prices, visiting, only, scanned)
     if visiting[itemID] then return end
     visiting[itemID] = true
     local best
-    for recipeID, recipe in pairs(LedgerDB.recipes or {}) do
+    for recipeID, recipe in pairs(BigLedgerDB.recipes or {}) do
         if recipe.item == itemID and (not only or recipeID == only) then
             local result = { recipeID = recipeID, total = 0, unknown = 0, parts = {}, min = recipe.min, max = recipe.max }
             for _, reagent in ipairs(recipe.reagents) do
@@ -247,14 +247,14 @@ end
 -- prices: from ns.PurchasePrices(since), to reuse them for many items. only: the recipe to use.
 -- paid: use the prices paid, also when the crafting tab is set to scanned prices.
 function ns.CraftCost(itemID, since, prices, only, paid)
-    if not (itemID and LedgerDB and LedgerDB.recipes and next(LedgerDB.recipes)) then return end
+    if not (itemID and BigLedgerDB and BigLedgerDB.recipes and next(BigLedgerDB.recipes)) then return end
     return CostOf(itemID, prices or PurchasePrices(since), {}, only, not paid and ns.UseScannedCosts())
 end
 
 -- [itemID] = true for every item a known recipe makes.
 function ns.CraftedItems()
     local items = {}
-    for _, recipe in pairs(LedgerDB.recipes or {}) do items[recipe.item] = true end
+    for _, recipe in pairs(BigLedgerDB.recipes or {}) do items[recipe.item] = true end
     return items
 end
 
@@ -262,7 +262,7 @@ end
 -- Recipes are saved account-wide, so it may be another character's: then it only says so.
 function ns.OpenCraft(itemID)
     local found, best, bestLearned = false, nil, false
-    for recipeID, recipe in pairs(itemID and LedgerDB.recipes or {}) do
+    for recipeID, recipe in pairs(itemID and BigLedgerDB.recipes or {}) do
         if recipe.item == itemID then
             found = true
             local ok, mine = pcall(C_TradeSkillUI.IsRecipeProfessionLearned, recipeID)
@@ -291,7 +291,7 @@ end
 
 local function CraftRecipe(spellID)
     if issecretvalue and issecretvalue(spellID) then return end
-    return ns.char and spellID and LedgerDB.recipes and LedgerDB.recipes[spellID]
+    return ns.char and spellID and BigLedgerDB.recipes and BigLedgerDB.recipes[spellID]
 end
 
 local function AddCraft(recipeID)
