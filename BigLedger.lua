@@ -438,6 +438,10 @@ end
 
 local inbox = {}    -- [index] = snapshot of that mail at the last inbox update
 local pending = {}  -- [index] = true once recorded, until the next inbox update
+-- A mail can still be listed, money and all, in updates after it was taken, and be taken again. Mails have no
+-- ID, so these count them by contents: identical mails can never be recorded more often than they're listed.
+local listed = {}   -- [mail key] = how many the inbox holds
+local booked = {}   -- [mail key] = how many of those are recorded
 local EXPIRED_PATTERN = FormatToPattern(AUCTION_EXPIRED_MAIL_SUBJECT)
 local CANCELLED_PATTERN = FormatToPattern(AUCTION_REMOVED_MAIL_SUBJECT)
 
@@ -487,6 +491,38 @@ local function ReadMail(i)
     return mail
 end
 
+local function MailKey(mail)
+    return strjoin("|", tostringall(mail.subject, mail.invoiceType, mail.itemName, mail.count, mail.bid, mail.deposit))
+end
+
+-- Whether the mail is still to be recorded, and marks it as recorded.
+local function BookMail(i)
+    local mail = inbox[i]
+    if pending[i] then return false end
+    pending[i] = true
+    local key = MailKey(mail)
+    if (booked[key] or 0) >= (listed[key] or 0) then
+        Debug("mail", i, "already recorded", mail.subject)
+        return false
+    end
+    booked[key] = (booked[key] or 0) + 1
+    return true
+end
+
+-- Mails that left the inbox were the recorded ones.
+local function CountMails()
+    local counts = {}
+    for _, mail in ipairs(inbox) do
+        local key = MailKey(mail)
+        counts[key] = (counts[key] or 0) + 1
+    end
+    for key, n in pairs(booked) do
+        local left = n - max(0, (listed[key] or 0) - (counts[key] or 0))
+        booked[key] = left > 0 and left or nil
+    end
+    listed = counts
+end
+
 local function ScanInbox()
     wipe(inbox)
     wipe(pending)
@@ -502,12 +538,12 @@ local function ScanInbox()
                 "x" .. SafeString(mail.attachCount))
         end
     end
+    CountMails()
 end
 
 local function RecordSale(i)
     local mail = inbox[i]
-    if pending[i] or not mail or mail.invoiceType ~= "seller" or mail.money <= 0 then return end
-    pending[i] = true
+    if not mail or mail.invoiceType ~= "seller" or mail.money <= 0 or not BookMail(i) then return end
     CloseListings(mail.itemName, mail.count or 1)
     AddEntry({
         kind = "sale", source = "mail",
@@ -516,25 +552,39 @@ local function RecordSale(i)
     }, mail.arrived)
 end
 
--- A purchase already recorded live, still waiting for its mail.
+-- Whether the mail is of purchases already recorded live, which then stop waiting for it. A purchase of the same
+-- count and price comes first; otherwise the mail may cover several purchases, or a part of one.
 local function MatchLivePurchase(name, count, price)
-    if not name then return end
-    local entries = ns.char.entries
-    for i = #entries, 1, -1 do
-        local e = entries[i]
-        if e.kind == "purchase" and (e.unmailed or 0) >= count and EntryName(e) == name then
-            e.unmailed = e.unmailed - count
-            if e.unmailed <= 0 then e.unmailed = nil end
-            if e.priceFromMail then e.price = (e.price or 0) + (price or 0) end
-            return e
+    if not name then return false end
+    local waiting, total = {}, 0
+    for i = #ns.char.entries, 1, -1 do
+        local e = ns.char.entries[i]
+        if e.kind == "purchase" and (e.unmailed or 0) > 0 and EntryName(e) == name then
+            if e.unmailed == count and e.price == price then
+                waiting, total = { e }, count
+                break
+            end
+            waiting[#waiting + 1] = e
+            total = total + e.unmailed
         end
     end
+    if total < count then return false end
+    for _, e in ipairs(waiting) do
+        if count <= 0 then break end
+        local n = min(count, e.unmailed)
+        count = count - n
+        e.unmailed = e.unmailed > n and e.unmailed - n or nil
+        if e.priceFromMail and price then
+            e.price = (e.price or 0) + price
+            price = nil
+        end
+    end
+    return true
 end
 
 local function RecordPurchase(i)
     local mail = inbox[i]
-    if pending[i] or not mail or mail.invoiceType ~= "buyer" then return end
-    pending[i] = true
+    if not mail or mail.invoiceType ~= "buyer" or not BookMail(i) then return end
     local name = mail.itemName or mail.attachName
     local count = mail.count or mail.attachCount or 1
     if MatchLivePurchase(name, count, mail.bid) then
@@ -549,8 +599,7 @@ end
 
 local function RecordReturn(i)
     local mail = inbox[i]
-    if pending[i] or not mail or not mail.returnKind then return end
-    pending[i] = true
+    if not mail or not mail.returnKind or not BookMail(i) then return end
     local name = mail.attachName or mail.returnName
     local count = mail.returnCount or mail.attachCount or 1
     -- Only the share of listings BigLedger saw is known; units listed before tracking add nothing.

@@ -13,7 +13,7 @@ BigLedger is a World of Warcraft addon that tracks auction house purchases and s
 
 - `BigLedger_Camelot.toc`: manifest. SavedVariables: `BigLedgerDB`.
 - `BigLedger.lua`: everything for now.
-  - **Mail** (confirmed working): `ScanInbox` snapshots every mail at `MAIL_SHOW`/`MAIL_INBOX_UPDATE`. Post-hooks on `TakeInboxMoney`, `TakeInboxItem` and `AutoLootMailItem` record from that snapshot:
+  - **Mail** (confirmed working): **each mail is recorded once** (`BookMail`, **untested in game**): the game can list a taken mail again, money and all, and Open All most likely asks again, which gave duplicate sales, returns and purchases. Mails have no ID, so `booked`/`listed` count them by contents and never record more than the inbox holds. A purchase mail can cover several live purchases (`MatchLivePurchase`). `ScanInbox` snapshots every mail at `MAIL_SHOW`/`MAIL_INBOX_UPDATE`. Post-hooks on `TakeInboxMoney`, `TakeInboxItem` and `AutoLootMailItem` record from that snapshot:
     - a sale when a seller invoice's money is taken;
     - a purchase when a buyer invoice's item is taken (the last attachment only, with `TakeInboxItem`), unless it matches a live purchase (`MatchLivePurchase`: same item name, `unmailed` count left; a commodity buy split over several mails matches piece by piece);
     - an expired or cancelled auction when its item is taken (subject matched against `AUCTION_EXPIRED_MAIL_SUBJECT`/`AUCTION_REMOVED_MAIL_SUBJECT`), with its share of the matching listing's deposit as lost, rounded to whole copper. Units listed before Ledger tracked them add no deposit.

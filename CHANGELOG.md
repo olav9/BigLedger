@@ -1,5 +1,10 @@
 # BigLedger changelog
 
+## v0.9.0-beta3
+
+- Fixed sales, purchases and returned auctions being recorded more than once when collecting mail.
+- Fixed one mail covering several purchases of the same item adding an extra purchase.
+
 ## v0.9.0-beta2
 
 - The commands are now `/bl` and `/bigledger`. `/ledger` no longer works.
