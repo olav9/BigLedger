@@ -43,8 +43,8 @@ local COLUMNS = {
 -- The transactions screen. "Amount" is what the entry added to or took from the profit.
 local DETAIL_COLUMNS = {
     { text = "When", x = 6, width = 95, justify = "LEFT" },
-    { text = "Type", x = 105, width = 75, justify = "LEFT" },
-    { text = "Buyer / seller", mixedText = "Item", x = 185, width = 175, justify = "LEFT" },
+    { text = "Type", x = 105, width = 90, justify = "LEFT" },
+    { text = "Buyer / seller", mixedText = "Item", x = 200, width = 160, justify = "LEFT" },
     { text = "Count", x = 365, width = 50, justify = "RIGHT" },
     { text = "Each", x = 420, width = 125, justify = "RIGHT" },
     { text = "Fee", x = 550, width = 110, justify = "RIGHT" },
@@ -57,9 +57,10 @@ local KIND_TEXT = {
     listing = "|cff80c0ffListed|r",
     expired = "|cffa0a0a0Expired|r",
     cancelled = "|cffa0a0a0Cancelled|r",
+    disenchant = "|cffc080ffDisenchanted|r",
 }
 
-local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck, craftedCheck
+local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck, craftedCheck, scannedCheck
 local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
 local Refresh, ShowItem  -- defined below; the row and button handlers call them
 
@@ -67,7 +68,7 @@ local Refresh, ShowItem  -- defined below; the row and button handlers call them
 -- for the list. An item opened from the auction house or the crafting tab has auction (its item key)
 -- instead of depending on the view. From the auction house it also has period, which applies on both tabs
 -- instead of the saved one until a period button is clicked. from: the item whose recipe it was opened
--- from as an ingredient, for Back.
+-- from as an ingredient, and backTab: the tab it was opened from, for Back.
 local detail, detailBar, detailScroll, detailContent, detailTotals
 local detailHeaders, detailRows = {}, {}
 local listParts, detailParts = {}, {}  -- the frames that only belong to one of the two screens
@@ -77,6 +78,7 @@ local filterParts = {}                 -- the search box and category button: on
 local TABS = {
     { key = "ledger", text = "Ledger" },
     { key = "crafting", text = "Crafting" },  -- CraftingTab.lua
+    { key = "disenchanting", text = "Disenchanting" },  -- DisenchantingTab.lua
     { key = "options", text = "Options" },
 }
 local tab = "ledger"
@@ -100,7 +102,10 @@ local function Settings()
     if s.desc == nil then s.desc = true end
     if s.followAuction == nil then s.followAuction = true end  -- show the item open at the auction house
     if s.craftedOnly == nil then s.craftedOnly = true end  -- the crafting tab lists only items that were crafted
-    -- useAuctionator: prices the player's history lacks (off unless ticked)
+    -- The price source for estimates, a key of ns.PRICE_SOURCES. It used to be a checkbox for Auctionator.
+    if s.priceSource == nil then s.priceSource = s.useAuctionator and "auctionator" or "none" end
+    s.useAuctionator = nil
+    -- scannedCosts: ingredients cost what the price source says, not what was paid (off unless ticked)
     -- popupAuction: also open the window for it (off unless ticked)
     return s
 end
@@ -469,10 +474,12 @@ local function PeriodLabel(period)
 end
 
 -- The crafting cost of one item, "58s 58c" or "4s 36c + 1 unknown", and the margin: the average
--- auction house sale after the cut, minus that cost. No margin without sales or with unknown prices.
-local function CraftTexts(g, craft)
+-- auction house sale after the cut (or with scanned prices on, what the item would bring now), minus that
+-- cost. No margin without a sale price or with unknown prices.
+local function CraftTexts(g, craft, itemID)
     local cost = CostText(craft.unit, craft)
-    local margin = craft.unknown == 0 and g.ahSold > 0 and SignedMoney(g.ahEarned / g.ahSold - craft.unit) or nil
+    local sale = ns.UseScannedCosts() and ns.ScannedSale(itemID) or g.ahSold > 0 and g.ahEarned / g.ahSold
+    local margin = craft.unknown == 0 and sale and SignedMoney(sale - craft.unit) or nil
     return cost, margin
 end
 
@@ -482,12 +489,12 @@ end
 local function CraftWindows(g, itemID, period)
     local craft = ns.CraftCost(itemID, PeriodStart(period))
     if not craft then return end
-    local cost, margin = CraftTexts(g, craft)
+    local cost, margin = CraftTexts(g, craft, itemID)
     local windows = { { label = PeriodLabel(period), craft = craft, cost = cost, margin = margin } }
 
     local since = time() - CRAFT_DAYS * 86400
     craft = ns.CraftCost(itemID, since, nil, craft.recipeID)
-    cost, margin = CraftTexts(ItemGroup(itemID, g.name, true, since, Settings().allChars), craft)
+    cost, margin = CraftTexts(ItemGroup(itemID, g.name, true, since, Settings().allChars), craft, itemID)
     windows[2] = { label = format("Last %d days", CRAFT_DAYS), craft = craft, cost = cost, margin = margin }
     return windows
 end
@@ -533,6 +540,8 @@ local function ShowRowTooltip(row)
         local right = amount and SignedMoney(amount) or ""
         if e.kind == "expired" or e.kind == "cancelled" then
             right = amount and ("deposit " .. SignedMoney(amount)) or ""
+        elseif e.kind == "disenchant" then
+            right = ns.MaterialsText(e.materials)
         elseif e.kind == "listing" and e.deposit then
             right = right .. "  |cffa0a0a0deposit|r " .. ns.Money(e.deposit)
         end
@@ -608,6 +617,7 @@ local function CloseDetail()
         tab = "crafting"
         ShowItem(ItemKey(detail.from), detail.period)
     else
+        tab = detail and detail.backTab or tab
         detail = nil
     end
     GameTooltip:Hide()
@@ -669,6 +679,7 @@ local function ShowEntryTooltip(row)
     end
     if e.cut then AddStat("Auction house cut", ns.Money(e.cut)) end
     if e.deposit and DEPOSIT_TEXT[e.kind] then AddStat(DEPOSIT_TEXT[e.kind], ns.Money(e.deposit)) end
+    if e.kind == "disenchant" then AddStat("Materials", ns.MaterialsText(e.materials)) end
     if e.net then AddStat("Received in the mail", ns.Money(e.net)) end
     if e.source == "vendor" then AddStat("Vendor", e.vendor or "?") end
     if PlayerName(e) then AddStat(e.kind == "purchase" and "Seller" or "Buyer", PlayerName(e)) end
@@ -714,6 +725,8 @@ local function FillDetailRow(row, e, timeOnly, mixed)
         what = ItemText(e)
     elseif e.source == "vendor" then
         what = (e.vendor or "") .. " |cffa0a0a0(vendor)|r"
+    elseif e.kind == "disenchant" then
+        what = ns.MaterialsText(e.materials)
     end
     local owner = OwnerName(e)
     if owner then what = (what and (what .. "  ") or "") .. "|cffa0a0a0" .. owner .. "|r" end
@@ -759,6 +772,10 @@ local function UpdateButtons()
     end
     allCharsCheck:SetChecked(s.allChars and true or false)
     craftedCheck:SetChecked(s.craftedOnly and true or false)
+    local source = ns.PriceSource() ~= nil
+    scannedCheck:SetChecked(source and s.scannedCosts and true or false)
+    scannedCheck:SetEnabled(source)
+    scannedCheck.label:SetFontObject(source and "GameFontHighlight" or "GameFontDisable")
     categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
     categoryButton.clear:SetShown(category ~= nil)
     local sort, desc = Sorting()
@@ -789,7 +806,8 @@ end
 local function ShowCraftTooltip(self)
     if not self.windows then return end
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
-    GameTooltip:SetText("Crafting cost, by average purchase prices")
+    GameTooltip:SetText(ns.UseScannedCosts() and format("Crafting cost, by %s's prices", ns.PriceSourceName())
+        or "Crafting cost, by average purchase prices")
     for _, w in ipairs(self.windows) do
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine(w.label)
@@ -800,7 +818,7 @@ local function ShowCraftTooltip(self)
             if part.crafted then right = "|cffa0a0a0crafted|r  " .. right end
             if part.vendor then right = "|cffa0a0a0vendor price|r  " .. right end
             if part.older then right = "|cffa0a0a0older price|r  " .. right end
-            if part.market then right = "|cffa0a0a0Auctionator|r  " .. right end
+            if part.market then right = "|cffa0a0a0" .. ns.PriceSourceName() .. "|r  " .. right end
             GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 1, 1)
         end
         if w.craft.max > 1 or w.craft.measured then
@@ -824,6 +842,23 @@ local function UpdateCraft(group)
         line.cost:SetText("|cffa0a0a0Crafting cost|r " .. w.cost)
         line.margin:SetText("|cffa0a0a0Margin|r " .. (w.margin or DASH))
     end
+end
+
+-- How many of an item the listed transactions add up to: one number for the Count column when they're all of
+-- one kind, else a text with what was bought and sold, since adding those up would mean nothing.
+local function TotalCounts(group)
+    local total, kind, several = 0, nil, false
+    for _, e in ipairs(group.entries) do
+        several = several or (kind ~= nil and kind ~= e.kind)
+        kind = e.kind
+        total = total + (e.count or 1)
+    end
+    if not kind then return end
+    if not several then return CountText(total) end
+    local parts = {}
+    if group.bought > 0 then parts[#parts + 1] = group.bought .. " bought" end
+    if group.sold > 0 then parts[#parts + 1] = group.sold .. " sold" end
+    return nil, table.concat(parts, ", ")
 end
 
 -- The transactions of the clicked item or day, newest first. The group is rebuilt on every refresh,
@@ -855,6 +890,9 @@ local function RefreshDetail(group, byDay)
     detailContent:SetHeight(max(1, n * ROW_HEIGHT))
     emptyText:SetText("Nothing recorded in this period.")
     emptyText:SetShown(n == 0)
+    local count, counts = TotalCounts(group)
+    detailTotals.cells[3]:SetText(not detail.mixed and counts or "")
+    detailTotals.cells[4]:SetText(not detail.mixed and count or "")
     detailTotals.cells[7]:SetText(SignedMoney(group.profit or 0))
     UpdateCraft(group)
     statsLine:SetText(StatsText(group, not detail.mixed))
@@ -865,14 +903,18 @@ Refresh = function()
     local s = Settings()
     local byDay = s.view == "day"
     local ledger, crafting, options = tab == "ledger", tab == "crafting", tab == "options"
+    local disenchanting = tab == "disenchanting"
     local filters = (ledger and not detail) or (crafting and not ns.CraftingTab.InRecipe())
+        or (disenchanting and not ns.DisenchantingTab.InItem())
     for _, part in ipairs(commonParts) do part:SetShown(not options) end
     for _, part in ipairs(viewButtons) do part:SetShown(ledger) end
     for _, part in ipairs(filterParts) do part:SetShown(filters) end
     for _, part in ipairs(listParts) do part:SetShown(ledger and not detail) end
     for _, part in ipairs(detailParts) do part:SetShown(ledger and detail ~= nil) end
     craftedCheck:SetShown(crafting and filters)
+    scannedCheck:SetShown(crafting)
     ns.CraftingTab.SetShown(crafting)
+    ns.DisenchantingTab.SetShown(disenchanting)
     optionsPage:SetShown(options)
     for i, t in ipairs(TABS) do
         if t.key == tab then PanelTemplates_SetTab(frame, i) end
@@ -885,8 +927,8 @@ Refresh = function()
         return
     end
     UpdateButtons()
-    if crafting then
-        local empty, stats = ns.CraftingTab.Refresh()
+    if crafting or disenchanting then
+        local empty, stats = (crafting and ns.CraftingTab or ns.DisenchantingTab).Refresh()
         emptyText:SetText(empty or "")
         emptyText:SetShown(empty ~= nil)
         statsLine:SetText(stats or "")
@@ -994,6 +1036,7 @@ end
 local function FilterChanged()
     scroll:SetVerticalScroll(0)
     ns.CraftingTab.ScrollToTop()
+    ns.DisenchantingTab.ScrollToTop()
     Refresh()
 end
 
@@ -1037,7 +1080,8 @@ local function ToggleCategoryMenu()
         return
     end
     local s = Settings()
-    local entries = tab == "crafting" and ns.CraftingTab.Items() or SourceEntries(s.allChars)
+    local entries = tab == "crafting" and ns.CraftingTab.Items()
+        or tab == "disenchanting" and ns.DisenchantingTab.Items() or SourceEntries(s.allChars)
     local options = CategoryOptions(entries, InHistoryView() and 0 or PeriodStart(CurrentPeriod()))
     local menu, buttons = categoryMenu.menu, categoryMenu.buttons
     for i, option in ipairs(options) do
@@ -1271,8 +1315,8 @@ local function StyleWindow(listTop)
     end
 end
 
--- The options tab. needs: another option's key that must be on for this one to matter. available: whether
--- it can do anything, if that varies.
+-- The options tab. needs: another option's key that must be on for this one to matter. choices: makes it a
+-- dropdown of { key, text, available }, where get and set use the key; one that isn't available is greyed out.
 local OPTIONS = {
     { header = "Auction house" },
     { key = "follow", text = "Show the item open at the auction house",
@@ -1281,16 +1325,33 @@ local OPTIONS = {
     { key = "popup", text = "Open the window automatically", needs = "follow",
         get = function() return Settings().popupAuction end,
         set = function(on) Settings().popupAuction = on end },
-    { header = "Crafting" },
-    { key = "auctionator", text = "Use Auctionator's prices for items I haven't bought or sold",
-        available = function() return ns.HasAuctionator() end,
-        get = function() return Settings().useAuctionator end,
-        set = function(on) Settings().useAuctionator = on end },
+    { header = "Prices" },
+    { key = "source", text = "Estimated prices from", choices = function() return ns.PRICE_SOURCES end,
+        get = function() return Settings().priceSource end,
+        set = function(key) Settings().priceSource = key end },
     { header = "Minimap" },
     { key = "minimap", text = "Show the minimap icon",
         get = function() return ns.IsMinimapButtonShown() end,
         set = function(on) ns.SetMinimapButtonShown(on) end },
 }
+
+local function CreateDropdown(parent, option)
+    local dropdown = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
+    dropdown:SetWidth(180)
+    dropdown:SetupMenu(function(_, root)
+        for _, choice in ipairs(option.choices()) do
+            local available = not choice.available or choice.available()
+            local radio = root:CreateRadio(choice.text .. (available and "" or " (not loaded)"),
+                function(key) return option.get() == key end,
+                function(key)
+                    option.set(key)
+                    Refresh()
+                end, choice.key)
+            radio:SetEnabled(available)
+        end
+    end)
+    return dropdown
+end
 
 local function CreateOptions(top)
     optionsPage = CreateFrame("Frame", nil, frame)
@@ -1309,6 +1370,12 @@ local function CreateOptions(top)
             header:SetPoint("TOPLEFT", 12, y)
             header:SetText(option.header)
             y = y - 20
+        elseif option.choices then
+            local label = optionsPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            label:SetPoint("TOPLEFT", 14, y - 8)
+            label:SetText(option.text)
+            CreateDropdown(optionsPage, option):SetPoint("LEFT", label, "RIGHT", 10, 0)
+            y = y - 32
         else
             local check = CreateCheck(optionsPage, option.text, option.set)
             check:SetPoint("TOPLEFT", option.needs and 34 or 10, y)
@@ -1321,8 +1388,7 @@ local function CreateOptions(top)
         for _, option in ipairs(OPTIONS) do
             local check = checks[option.key]
             if check then
-                local enabled = (not option.needs or checks[option.needs]:GetChecked())
-                    and (not option.available or option.available())
+                local enabled = not option.needs or checks[option.needs]:GetChecked()
                 check:SetChecked(option.get() and true or false)
                 check:SetEnabled(enabled and true or false)
                 check.label:SetFontObject(enabled and "GameFontHighlight" or "GameFontDisable")
@@ -1383,11 +1449,12 @@ local function OnCraftingItem(itemID)
     end
 end
 
--- An ingredient was clicked on the recipe page of the item from: shows its transactions.
-local function OpenIngredient(itemID, from)
+-- An ingredient was clicked on the recipe page of the item from, or a material on backTab: shows its
+-- transactions.
+local function OpenIngredient(itemID, from, backTab)
     tab = "ledger"
     ShowItem(ItemKey(itemID), detail and detail.period)
-    detail.from = from
+    detail.from, detail.backTab = from, backTab
     GameTooltip:Hide()
     Refresh()
 end
@@ -1419,14 +1486,17 @@ local function CreateWindow()
     allCharsCheck = CreateCheck(frame, "All characters", function(on) Settings().allChars = on end)
     allCharsCheck:SetPoint("LEFT", lastView, "RIGHT", 16, 0)
     commonParts[#commonParts + 1] = allCharsCheck
-    -- Only on the crafting tab's list.
+    -- On the crafting tab, also on a recipe page. Greyed out without a price source.
+    scannedCheck = CreateCheck(frame, "Use scanned prices", function(on) Settings().scannedCosts = on end)
+    scannedCheck:SetPoint("LEFT", allCharsCheck.label, "RIGHT", 14, 0)
+    -- Only on the crafting tab's list, beside its filters.
     craftedCheck = CreateCheck(frame, "Crafted only", function(on)
         Settings().craftedOnly = on
         ns.CraftingTab.ScrollToTop()
     end)
-    craftedCheck:SetPoint("LEFT", allCharsCheck.label, "RIGHT", 14, 0)
 
     CreateFilters(-58)
+    craftedCheck:SetPoint("LEFT", categoryButton, "RIGHT", 10, 0)
 
     -- Column headers; clicking one sorts by it, clicking again reverses.
     local headerY = -90
@@ -1469,6 +1539,7 @@ local function CreateWindow()
     statsLine:SetJustifyH("LEFT")
 
     ns.CraftingTab.Create(frame, -57, headerY)
+    ns.DisenchantingTab.Create(frame, -57, headerY)
     CreateOptions(headerY)
     CreateTabs()
 
@@ -1481,13 +1552,14 @@ local function CreateWindow()
         -- The window always opens on the list, or on the item open at the auction house.
         detail = nil
         ns.CraftingTab.Reset()
+        ns.DisenchantingTab.Reset()
         tab = "ledger"
         openedByAuction = false
     end)
     frame:Hide()
 end
 
--- Shared with CraftingTab.lua.
+-- Shared with CraftingTab.lua and DisenchantingTab.lua.
 ns.ui = {
     WIDTH = WIDTH, ROW_HEIGHT = ROW_HEIGHT, ICON_SIZE = ICON_SIZE, DASH = DASH, CRAFT_DAYS = CRAFT_DAYS,
     Settings = Settings, NextSorting = NextSorting, CurrentPeriod = CurrentPeriod,

@@ -627,6 +627,7 @@ local KIND_TEXT = {
     listing = "|cff80c0fflisted|r",
     expired = "|cffa0a0a0expired|r",
     cancelled = "|cffa0a0a0cancelled|r",
+    disenchant = "|cffc080ffdisenchanted|r",
 }
 
 local function ListEntries(n)
@@ -654,6 +655,8 @@ local function ListEntries(n)
             text = "for " .. Money(e.price)
         elseif e.kind == "listing" then
             text = "for " .. Money(e.price) .. (e.deposit and (", deposit " .. Money(e.deposit)) or "")
+        elseif e.kind == "disenchant" then
+            text = "into " .. ns.MaterialsText(e.materials)
         else
             text = e.deposit and ("deposit lost " .. Money(e.deposit)) or ""
         end

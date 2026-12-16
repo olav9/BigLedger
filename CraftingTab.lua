@@ -8,8 +8,7 @@ local ui = ns.ui
 local CraftingTab = {}
 ns.CraftingTab = CraftingTab
 
-local AUCTION_CUT = 0.05
-local APPROX = "|cffa0a0a0~|r"    -- before amounts that use Auctionator's prices
+local APPROX = "|cffa0a0a0~|r"    -- before amounts that use scanned prices
 local QUESTION_NAME = "item %d"  -- until the item's name is loaded
 
 -- x offset inside the row, width, justification, sort key (as in LedgerWindow.lua)
@@ -87,10 +86,11 @@ local function Numbers(itemID, g, craft, made)
     if g.ahSold > 0 then
         n.sales = g.ahEarned  -- total, after the cut
         n.sale = n.sales / g.ahSold
-    else
-        -- Nothing sold in this time: what Auctionator's latest price would bring.
-        local market = ns.MarketPrice(itemID)
-        if market then n.sale, n.marketSale = market * (1 - AUCTION_CUT), true end
+    end
+    -- With scanned prices on, or nothing sold in this time: what the scanned price would bring.
+    if not n.sale or ns.UseScannedCosts() then
+        local estimate = ns.ScannedSale(itemID)
+        if estimate then n.sale, n.marketSale = estimate, true end
     end
     if n.cost and n.sale then
         n.margin = n.sale - n.cost
@@ -152,6 +152,7 @@ local function SortList(items, key, desc)
         return a.itemID < b.itemID
     end)
 end
+ui.SortList = SortList  -- for DisenchantingTab.lua
 
 -------------------------------------------------------------------------------
 -- List
@@ -231,7 +232,8 @@ local function RefreshList()
     SortList(items, s.craftSort, s.craftDesc)
     for _, h in ipairs(headerButtons) do
         local arrow = h.sort == s.craftSort and (s.craftDesc and " |cffffd100v|r" or " |cffffd100^|r") or ""
-        h.label:SetText(h.text .. arrow)
+        local text = h.sort == "sale" and ns.UseScannedCosts() and "Est. net sale" or h.text
+        h.label:SetText(text .. arrow)
     end
     for i, n in ipairs(items) do
         local row = rows[i] or CreateRow(i)
@@ -268,7 +270,7 @@ local function RefreshList()
     for _, n in ipairs(items) do approx = approx or n.marketSale or n.craft.market end
     return empty, format("%d %s %s", #items, s.craftedOnly and "crafted" or "craftable", #items == 1 and "item" or "items")
         .. (note and ("    " .. note) or "")
-        .. (approx and "    ~ uses Auctionator's latest prices" or "")
+        .. (approx and ("    " .. ns.ScannedNote()) or "")
 end
 
 -------------------------------------------------------------------------------
@@ -305,7 +307,7 @@ end
 local function PriceSource(part)
     if not part.unit then return "|cffa0a0a0no price|r" end
     return "|cffa0a0a0" .. (part.crafted and "crafted" or part.vendor and "vendor" or part.older and "older price"
-        or part.market and "Auctionator"
+        or part.market and ns.PriceSourceName()
         or "bought") .. "|r"
 end
 
@@ -364,9 +366,9 @@ local function RefreshRecipe()
         AddSummary("Yield", makes, makes)
         AddSummary("Unit cost", Cost(craft.unit, craft), Cost(craft30.unit, craft30))
     end
-    -- "Price from" names the period's source; a ~ marks Auctionator's price in either column.
-    AddSummary("Average net sale", SaleText(now), SaleText(last),
-        now.marketSale and "Auctionator" or now.sale and "your sales" or nil)
+    -- "Price from" names the period's source; a ~ marks a scanned price in either column.
+    AddSummary(ns.UseScannedCosts() and "Estimated net sale" or "Average net sale", SaleText(now), SaleText(last),
+        now.marketSale and ns.PriceSourceName() or now.sale and "your sales" or nil)
     AddSummary("Unit margin", MarginText(now), MarginText(last))
     AddSummary("Markup", PercentText(now.percent), PercentText(last.percent))
     AddRow(nil)

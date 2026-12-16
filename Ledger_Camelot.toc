@@ -9,6 +9,8 @@
 Ledger.lua
 Vendor.lua
 Crafting.lua
+Disenchanting.lua
 LedgerWindow.lua
 CraftingTab.lua
+DisenchantingTab.lua
 MinimapButton.lua

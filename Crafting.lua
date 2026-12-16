@@ -8,6 +8,7 @@
 local ADDON, ns = ...
 
 local CRAFT_GRACE = 5     -- seconds after a craft in which a reported item is its result
+local AUCTION_CUT = 0.05
 local MERGE_WINDOW = 300  -- seconds: crafts of a recipe this close together share a record
 local MIN_CRAFTS = 10     -- tracked crafts needed before the measured yield replaces the recipe's
 local LEARN_DELAY = 0.5   -- seconds: merges the burst of updates when a profession opens
@@ -111,17 +112,61 @@ local function PurchasePrices(since)
 end
 ns.PurchasePrices = PurchasePrices
 
-function ns.HasAuctionator()
-    local api = Auctionator and Auctionator.API and Auctionator.API.v1
-    return api and api.GetAuctionPriceByItemID and true or false
+-- Where estimated prices can come from, for the options' menu: addons that scan the auction house.
+-- available: whether the addon is loaded. price: an item's price per unit, or nil.
+ns.PRICE_SOURCES = {
+    { key = "none", text = "None" },
+    { key = "auctionator", text = "Auctionator",
+        available = function()
+            local api = Auctionator and Auctionator.API and Auctionator.API.v1
+            return api and api.GetAuctionPriceByItemID and true or false
+        end,
+        -- The lowest price at its latest scan.
+        price = function(itemID) return Auctionator.API.v1.GetAuctionPriceByItemID("Ledger", itemID) end },
+}
+
+-- The chosen price source, or nil with none or when its addon isn't loaded.
+function ns.PriceSource()
+    local key = ns.ui.Settings().priceSource
+    for _, source in ipairs(ns.PRICE_SOURCES) do
+        if source.key == key and source.price and source.available() then return source end
+    end
 end
 
--- The item's lowest auction price per unit at Auctionator's latest scan, or nil without Auctionator or a
--- price, or with the option off. Only used where the player's own history has nothing.
+function ns.PriceSourceName()
+    local source = ns.PriceSource()
+    return source and source.text or "scanned"
+end
+
+-- The line at the bottom of a list with amounts marked ~.
+function ns.ScannedNote()
+    return format("~ uses %s's latest prices", ns.PriceSourceName())
+end
+
+-- The item's price per unit from the chosen source, or nil.
 function ns.MarketPrice(itemID)
-    if not (itemID and ns.ui.Settings().useAuctionator and ns.HasAuctionator()) then return end
-    local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "Ledger", itemID)
+    local source = itemID and ns.PriceSource()
+    if not source then return end
+    local ok, price = pcall(source.price, itemID)
     if ok and type(price) == "number" and price > 0 then return price end
+end
+
+-- Whether crafting uses the price source's prices, instead of what was paid for ingredients and sold for.
+function ns.UseScannedCosts()
+    return ns.ui.Settings().scannedCosts and ns.PriceSource() ~= nil or false
+end
+
+-- What selling one at the scanned price would bring after the auction house cut, or nil.
+function ns.ScannedSale(itemID)
+    local price = ns.MarketPrice(itemID)
+    return price and price * (1 - AUCTION_CUT)
+end
+
+-- An ingredient's price from the source, or a vendor's if that's lower. nil if it wasn't scanned.
+local function ScannedPrice(itemID)
+    local market, vendor = ns.MarketPrice(itemID), (LedgerDB.vendorPrices or {})[itemID]
+    if vendor and market and vendor <= market then return { unit = vendor, vendor = true } end
+    return market and { unit = market, market = true } or nil
 end
 
 local yields  -- [recipeID] = { crafts, made } over every tracked craft, or nil when it has to be rebuilt
@@ -148,8 +193,8 @@ end
 
 -- The cheapest recipe for the item, preferring one whose ingredients all have a price.
 -- visiting holds the items being worked out, so recipes that make each other don't loop.
--- only: a recipe ID, to use that one.
-local function CostOf(itemID, prices, visiting, only)
+-- only: a recipe ID, to use that one. scanned: take the price source's prices before those paid.
+local function CostOf(itemID, prices, visiting, only, scanned)
     if visiting[itemID] then return end
     visiting[itemID] = true
     local best
@@ -158,12 +203,13 @@ local function CostOf(itemID, prices, visiting, only)
             local result = { recipeID = recipeID, total = 0, unknown = 0, parts = {}, min = recipe.min, max = recipe.max }
             for _, reagent in ipairs(recipe.reagents) do
                 local part = { itemID = reagent.id, count = reagent.count }
-                local price = prices[reagent.id]
+                local price = scanned and ScannedPrice(reagent.id) or prices[reagent.id]
                 if price then
-                    part.unit, part.older, part.vendor = price.unit, price.older, price.vendor
+                    part.unit, part.older, part.vendor, part.market = price.unit, price.older, price.vendor, price.market
+                    result.market = result.market or part.market
                 else
                     -- Never bought: what it costs to craft, if that's known.
-                    local made = CostOf(reagent.id, prices, visiting)
+                    local made = CostOf(reagent.id, prices, visiting, nil, scanned)
                     if made and made.unknown == 0 then
                         part.unit, part.crafted = made.unit, true
                         result.market = result.market or made.market
@@ -197,11 +243,12 @@ end
 -- total = copper per craft, min, max = items per craft by the recipe, yield = items per craft used for unit,
 -- measured = the number of tracked crafts behind yield (nil: from the recipe), unknown = ingredients without a price,
 -- parts = { { itemID, count, unit, older, vendor, crafted, market }, ... }, recipeID,
--- market = whether an ingredient's price is from Auctionator }.
+-- market = whether an ingredient's price is from the price source }.
 -- prices: from ns.PurchasePrices(since), to reuse them for many items. only: the recipe to use.
-function ns.CraftCost(itemID, since, prices, only)
+-- paid: use the prices paid, also when the crafting tab is set to scanned prices.
+function ns.CraftCost(itemID, since, prices, only, paid)
     if not (itemID and LedgerDB and LedgerDB.recipes and next(LedgerDB.recipes)) then return end
-    return CostOf(itemID, prices or PurchasePrices(since), {}, only)
+    return CostOf(itemID, prices or PurchasePrices(since), {}, only, not paid and ns.UseScannedCosts())
 end
 
 -- [itemID] = true for every item a known recipe makes.
