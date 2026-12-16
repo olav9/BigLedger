@@ -6,6 +6,7 @@
 ## Version: @project-version@
 ## SavedVariables: BigLedgerDB
 ## X-Source: https://github.com/olav9/BigLedger
+## X-Curse-Project-ID: 1880522
 
 BigLedger.lua
 Vendor.lua
