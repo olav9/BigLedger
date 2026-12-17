@@ -24,6 +24,7 @@ local PERIODS = {
     { key = "all", text = "All", long = "All time" },
 }
 
+local CRAFT_TITLE_ROOM = 175  -- for an item's name on its page, beside the crafting cost and the event filter
 local CRAFT_DAYS = 30  -- the crafting cost is shown for the period and for this many days
 
 -- Items: one row per item, in the selected period. History: one row per day, week or month, as the period
@@ -46,7 +47,7 @@ local COLUMNS = {
 -- The transactions screen. "Amount" is what the entry added to or took from the profit.
 local DETAIL_COLUMNS = {
     { text = "When", x = 6, width = 95, justify = "LEFT" },
-    { text = "Type", x = 105, width = 90, justify = "LEFT" },
+    { text = "Event", x = 105, width = 90, justify = "LEFT" },
     { text = "Buyer / seller", mixedText = "Item", x = 200, width = 160, justify = "LEFT" },
     { text = "Count", x = 365, width = 50, justify = "RIGHT" },
     { text = "Each", x = 420, width = 125, justify = "RIGHT" },
@@ -96,20 +97,24 @@ local owners = {}  -- [entry] = character key, rebuilt on each refresh
 -- Filters last for the session only, so the window never opens with a forgotten filter after a reload.
 local searchText = ""    -- lower case
 local category           -- nil for all, or { class = classID, subclass = subClassID or nil, text = label }
-local kindFilter         -- nil for all, or the kind of entry the ledger tab shows
+local hiddenKinds = {}   -- [kind] = true: the kinds of entry unticked in the ledger tab's event filter
+local hiddenSources = {} -- [source] = true: the same for where they happened, "ah" or "vendor"
 local categoryButton, categoryMenu, kindButton
 
 local KIND_OPTIONS = {
-    { text = "All types" },
+    { text = "All events" },  -- ticks or unticks them all
     { kind = "purchase", text = "Bought" },
     { kind = "sale", text = "Sold" },
     { kind = "listing", text = "Listed" },
     { kind = "cancelled", text = "Cancelled" },
     { kind = "expired", text = "Expired" },
     { kind = "disenchant", text = "Disenchanted" },
+    { header = true, text = "Source" },
+    { source = "ah", text = "Auction house", short = "AH" },
+    { source = "vendor", text = "Vendor", short = "Vendor" },
 }
 
--- Kinds without columns of their own: with only these listed, the Bought and Spent columns show their count
+-- Kinds without columns of their own: with only these ticked, the Bought and Spent columns show their count
 -- and this amount instead.
 local OTHER_KINDS = {
     listing = { text = "Asking price", field = "price" },
@@ -118,9 +123,51 @@ local OTHER_KINDS = {
     disenchant = { text = "" },
 }
 
--- The kind of entry to show, or nil for all. Only the ledger tab has this filter.
+-- Auction house entries have the source "ah" or "mail". A disenchant has neither source, so it only shows
+-- with both ticked.
+local function IsHidden(e)
+    if hiddenKinds[e.kind] then return true end
+    if e.kind == "disenchant" then return next(hiddenSources) ~= nil end
+    return hiddenSources[e.source == "vendor" and "vendor" or "ah"] or false
+end
+
+-- Tells whether to leave an entry out, or nil to show all. Only the ledger tab has this filter.
 local function KindFilter()
-    return tab == "ledger" and kindFilter or nil
+    return tab == "ledger" and (next(hiddenKinds) or next(hiddenSources)) and IsHidden or nil
+end
+
+-- With only OTHER_KINDS ticked, the header of their amount: empty if they don't share one. Otherwise nil.
+local function OtherAmountText()
+    if not (hiddenKinds.purchase and hiddenKinds.sale) then return end
+    local text
+    for kind, other in pairs(OTHER_KINDS) do
+        if not hiddenKinds[kind] then
+            if text and text ~= other.text then return "" end
+            text = other.text
+        end
+    end
+    return text
+end
+
+-- Whether every kind the sell-through needs is shown.
+local function ShowsAuctionEnds()
+    return not KindFilter()
+        or not (hiddenKinds.sale or hiddenKinds.cancelled or hiddenKinds.expired or hiddenSources.ah)
+end
+
+-- The event filter's button: the ticked event, or how many are, after the source if only one is ticked:
+-- "3 events", "Vendor only", "AH: Sold", "AH: 3 events".
+local function KindFilterText()
+    local count, text, sources, source = 0, nil, 0, nil
+    for _, option in ipairs(KIND_OPTIONS) do
+        if option.kind and not hiddenKinds[option.kind] then count, text = count + 1, option.text end
+        if option.source and not hiddenSources[option.source] then sources, source = sources + 1, option.short end
+    end
+    if count == 0 or sources == 0 then return "No events" end
+    local all = not next(hiddenKinds)
+    if sources == 1 and all then return source .. " only" end
+    text = all and KIND_OPTIONS[1].text or count == 1 and text or (count .. " events")
+    return sources == 1 and (source .. ": " .. text) or text
 end
 
 local function Settings()
@@ -401,10 +448,10 @@ end
 
 local function BuildGroups(since, till, view, allChars)
     local groups, byKey = {}, {}
-    local kind = KindFilter()
-    local other = OTHER_KINDS[kind or ""]
+    local hidden = KindFilter()
+    local amountText = OtherAmountText()
     for _, e in ipairs(SourceEntries(allChars)) do
-        if ns.InRange(e.time, since, till) and (not kind or e.kind == kind) and MatchesFilter(e) then
+        if ns.InRange(e.time, since, till) and not (hidden and hidden(e)) and MatchesFilter(e) then
             local key, name, start
             if view == "day" then
                 key, name, start = TimeRow(e.time)
@@ -429,10 +476,11 @@ local function BuildGroups(since, till, view, allChars)
                 g.itemID = g.itemID or e.itemID or ns.ItemIDFromLink(e.link)
             end
             AddToGroup(g, e)
-            if other then
+            if amountText then
+                local field = amountText ~= "" and OTHER_KINDS[e.kind] and OTHER_KINDS[e.kind].field
                 g.lastTrade = max(g.lastTrade, e.time or 0)
                 g.otherCount = (g.otherCount or 0) + (e.count or 1)
-                g.otherAmount = (g.otherAmount or 0) + (other.field and e[other.field] or 0)
+                g.otherAmount = (g.otherAmount or 0) + (field and e[field] or 0)
             end
         end
     end
@@ -453,13 +501,13 @@ local function BuildGroups(since, till, view, allChars)
     return groups
 end
 
--- One item's entries, whatever the view and filters, or only those of a kind (optional). They match by name, or by item ID unless the
--- item has a suffix ("of the Bear"), since its variants share one ID.
-local function ItemGroup(itemID, name, suffixed, since, till, allChars, kind)
+-- One item's entries, whatever the view and filters, without those hidden(entry) is true for (optional).
+-- They match by name, or by item ID unless the item has a suffix ("of the Bear"), since its variants share one ID.
+local function ItemGroup(itemID, name, suffixed, since, till, allChars, hidden)
     local g = NewGroup(name or "?", name or "?")
     g.itemID = itemID
     for _, e in ipairs(SourceEntries(allChars)) do
-        if ns.InRange(e.time, since, till) and (not kind or e.kind == kind)
+        if ns.InRange(e.time, since, till) and not (hidden and hidden(e))
             and ((name and ns.EntryName(e) == name) or (not suffixed and e.itemID == itemID)) then
             AddToGroup(g, e)
         end
@@ -619,7 +667,7 @@ local function AddGroupStats(g)
     end
     if g.cut > 0 then AddStat("Auction house cut", ns.Money(g.cut)) end
     if g.lost > 0 then AddStat("Deposits lost", ns.Money(g.lost)) end
-    local rate = not KindFilter() and SellThrough(g.ahSold, g.cancelled, g.expired)  -- needs every kind
+    local rate = ShowsAuctionEnds() and SellThrough(g.ahSold, g.cancelled, g.expired)
     if rate then
         AddStat("Sell-through", format("%d%%  |cffa0a0a0(%d sold, %d cancelled, %d expired)|r",
             rate, g.ahSold, g.cancelled, g.expired))
@@ -899,15 +947,13 @@ local function UpdateButtons()
     scannedCheck.label:SetFontObject(source and "GameFontHighlight" or "GameFontDisable")
     categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
     categoryButton.clear:SetShown(category ~= nil)
-    for _, option in ipairs(KIND_OPTIONS) do
-        if option.kind == kindFilter then kindButton.label:SetText(option.text) end
-    end
-    local other = OTHER_KINDS[kindFilter or ""]
+    kindButton.label:SetText(KindFilterText())
+    local amountText = OtherAmountText()
     local sort, desc = Sorting()
     for _, h in ipairs(headerButtons) do
         local text = h.text
-        if other and h.sort == "bought" then text = "Count" end
-        if other and h.sort == "spent" then text = other.text end
+        if amountText and h.sort == "bought" then text = "Count" end
+        if amountText and h.sort == "spent" then text = amountText end
         if h.sort == "item" and s.view == "day" then text = TIME_HEADERS[Grouping()] end
         if h.sort == sort then text = text .. (desc and " |cffffd100v|r" or " |cffffd100^|r") end
         h.label:SetText(text)
@@ -924,7 +970,7 @@ local function StatsText(g, averages)
     end
     parts[#parts + 1] = "Auction house cut " .. ns.Money(g.cut)
     parts[#parts + 1] = "Deposits lost " .. ns.Money(g.lost)
-    local rate = not KindFilter() and SellThrough(g.ahSold, g.cancelled, g.expired)  -- needs every kind
+    local rate = ShowsAuctionEnds() and SellThrough(g.ahSold, g.cancelled, g.expired)
     if rate then parts[#parts + 1] = format("Sell-through %d%%", rate) end
     return table.concat(parts, "    ")
 end
@@ -964,6 +1010,10 @@ local function UpdateCraft(group)
     local box = detailBar.craft
     box.windows = windows
     box:SetShown(windows ~= nil)
+    -- A long name is cut off where the crafting cost starts.
+    local title, room = detailBar.title, CRAFT_TITLE_ROOM
+    title:SetWidth(0)
+    if windows and title:GetStringWidth() > room then title:SetWidth(room) end
     for i, w in ipairs(windows or {}) do
         local line = box.lines[i]
         line.label:SetText(w.label)
@@ -1040,15 +1090,12 @@ Refresh = function()
     for _, part in ipairs(viewButtons) do part:SetShown(ledger) end
     kindButton:SetShown(ledger)
     for _, part in ipairs(filterParts) do part:SetShown(filters) end
-    -- At the ends of the filters' row, or in the one above when an item's bar takes its place.
+    -- At the left of the filters' row, or in the one above when an item's bar takes its place.
     allCharsCheck:ClearAllPoints()
-    kindButton:ClearAllPoints()
     if filters then
-        kindButton:SetPoint("TOPRIGHT", -14, BAR_Y + 1)
         allCharsCheck:SetPoint("TOPLEFT", 12, BAR_Y + 1)
     else
         allCharsCheck:SetPoint("LEFT", periodNav, "RIGHT", 12, 0)
-        kindButton:SetPoint("RIGHT", viewButtons[1], "LEFT", -8, 0)
     end
     for _, part in ipairs(listParts) do part:SetShown(ledger and not detail) end
     for _, part in ipairs(detailParts) do part:SetShown(ledger and detail ~= nil) end
@@ -1123,7 +1170,7 @@ Refresh = function()
         rows[i].group = nil
     end
     content:SetHeight(max(1, #groups * ROW_HEIGHT))
-    emptyText:SetText(((searchText ~= "" or category or kindFilter) and "Nothing matches the filter" or "Nothing recorded")
+    emptyText:SetText(((searchText ~= "" or category or KindFilter()) and "Nothing matches the filter" or "Nothing recorded")
         .. (byDay and "." or " in this period."))
     emptyText:SetShown(#groups == 0)
 
@@ -1221,8 +1268,9 @@ local function FilterChanged()
     Refresh()
 end
 
--- The menu of the category and type filters. Its parent is a screen-wide button, so a click anywhere else closes it.
+-- The menu of the category and event filters. Its parent is a screen-wide button, so a click anywhere else closes it.
 local MENU_ROW, MENU_WIDTH = 18, 190
+local KIND_WIDTH = 106  -- the event filter's button
 
 -- Grey fill (0-1) with the tooltip's rounded border. The frame needs BackdropTemplate.
 local function SetRoundedBackdrop(f, grey)
@@ -1254,11 +1302,26 @@ local function CreateCategoryMenu()
     return closer
 end
 
--- Opens the menu under the button. options: { text, indent }; isSelected(option) marks the current one, and
--- pick(option) is called with the one clicked.
-local function ShowMenu(button, width, options, isSelected, pick)
+-- Marks the selected options: ticks in a menu of toggles, else a gold text.
+local function MarkMenu()
+    local toggles, isSelected = categoryMenu.toggles, categoryMenu.isSelected
+    for _, b in ipairs(categoryMenu.buttons) do
+        if b:IsShown() then
+            local selected = isSelected(b.option) and true or false
+            local header = b.option.header
+            b.box:SetShown(toggles and not header)
+            b.tick:SetShown(toggles and selected and not header)
+            b.label:SetText((header or selected and not toggles) and ("|cffffd100" .. b.option.text .. "|r") or b.option.text)
+        end
+    end
+end
+
+-- Opens the menu under the button. options: { text, indent, header }; isSelected(option) marks the current one, and
+-- pick(option) is called with the one clicked. toggles: the options have checkboxes, and clicking one leaves
+-- the menu open.
+local function ShowMenu(button, width, options, isSelected, pick, toggles)
     local menu, buttons = categoryMenu.menu, categoryMenu.buttons
-    categoryMenu.pick = pick
+    categoryMenu.pick, categoryMenu.isSelected, categoryMenu.toggles = pick, isSelected, toggles or false
     menu:ClearAllPoints()
     menu:SetPoint("TOPLEFT", button, "BOTTOMLEFT", 0, -2)
     for i, option in ipairs(options) do
@@ -1272,23 +1335,31 @@ local function ShowMenu(button, width, options, isSelected, pick)
             b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             b.label:SetJustifyH("LEFT")
             b.label:SetWordWrap(false)
+            b.box = b:CreateTexture(nil, "ARTWORK")
+            b.box:SetSize(18, 18)
+            b.box:SetPoint("LEFT", 2, 0)
+            b.box:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
+            b.tick = b:CreateTexture(nil, "OVERLAY")
+            b.tick:SetAllPoints(b.box)
+            b.tick:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
             b:SetScript("OnClick", function(self)
-                categoryMenu:Hide()
                 categoryMenu.pick(self.option)
+                if categoryMenu.toggles then MarkMenu() else categoryMenu:Hide() end
                 FilterChanged()
             end)
             buttons[i] = b
         end
         b:SetSize(width - 8, MENU_ROW)
         b.option = option
+        b:SetEnabled(not option.header)
         b.label:ClearAllPoints()
-        b.label:SetPoint("LEFT", option.indent and 18 or 4, 0)
+        b.label:SetPoint("LEFT", toggles and not option.header and 24 or option.indent and 18 or 4, 0)
         b.label:SetPoint("RIGHT", -4, 0)
-        b.label:SetText(isSelected(option) and ("|cffffd100" .. option.text .. "|r") or option.text)
         b:Show()
     end
     for i = #options + 1, #buttons do buttons[i]:Hide() end
     menu:SetSize(width, #options * MENU_ROW + 8)
+    MarkMenu()
     categoryMenu:Show()
 end
 
@@ -1305,8 +1376,24 @@ local function ShowCategoryMenu()
 end
 
 local function ShowKindMenu()
-    ShowMenu(kindButton, 110, KIND_OPTIONS, function(option) return option.kind == kindFilter end,
-        function(option) kindFilter = option.kind end)
+    ShowMenu(kindButton, 118, KIND_OPTIONS, function(option)
+        if option.header then return false end
+        if option.source then return not hiddenSources[option.source] end
+        if not option.kind then return not next(hiddenKinds) end
+        return not hiddenKinds[option.kind]
+    end, function(option)
+        if option.source then
+            hiddenSources[option.source] = not hiddenSources[option.source] or nil
+        elseif option.kind then
+            hiddenKinds[option.kind] = not hiddenKinds[option.kind] or nil
+        elseif next(hiddenKinds) then
+            wipe(hiddenKinds)
+        else
+            for _, o in ipairs(KIND_OPTIONS) do
+                if o.kind then hiddenKinds[o.kind] = true end
+            end
+        end
+    end, true)
 end
 
 -- A flat grey button that opens a menu. Its label leaves room at the right.
@@ -1383,8 +1470,9 @@ local function CreateFilters(y)
 
     categoryMenu = CreateCategoryMenu()
 
-    -- The type filter, which also works on the transactions screen. Refresh places it.
-    kindButton = CreateMenuButton(96, 6, ShowKindMenu)
+    -- The event filter, in the same place on the transactions screen.
+    kindButton = CreateMenuButton(KIND_WIDTH, 6, ShowKindMenu)
+    kindButton:SetPoint("TOPRIGHT", -14, y + 1)
 
     filterParts[#filterParts + 1] = search
     filterParts[#filterParts + 1] = categoryButton
@@ -1432,6 +1520,8 @@ local function CreateDetail(barY, headerY)
     detailBar.icon:SetSize(22, 22)
     detailBar.icon:SetPoint("LEFT", back, "RIGHT", 12, 0)
     detailBar.title = detailBar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    detailBar.title:SetJustifyH("LEFT")
+    detailBar.title:SetWordWrap(false)
 
     detailBar.item = CreateItemButton(detailBar, detailBar.icon, detailBar.title, function()
         if detail then return detail.itemID, detail.link end
@@ -1440,7 +1530,7 @@ local function CreateDetail(barY, headerY)
     -- Crafting cost and margin at the right end; hovering lists the ingredients.
     local craftBox = CreateFrame("Frame", nil, detailBar)
     craftBox:SetSize(425, 26)
-    craftBox:SetPoint("RIGHT", -8, 0)
+    craftBox:SetPoint("RIGHT", -(KIND_WIDTH + 12), 0)  -- beside the event filter
     craftBox:EnableMouse(true)
     craftBox.lines = {}
     for i = 1, 2 do

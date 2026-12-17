@@ -1,5 +1,12 @@
 # BigLedger changelog
 
+## v0.9.0-beta5
+
+- The filter on the Ledger tab now has a checkbox for each event, so you can show any mix of bought, sold, listed, cancelled, expired and disenchanted.
+- Filter by source too: auction house or vendor.
+- The filter stays in the same place when you open an item.
+- Recipe pages show the break-even price: the lowest auction price that covers the crafting cost after the auction house cut.
+
 ## v0.9.0-beta4
 
 - Step to earlier days, weeks and months with the arrows, on every tab. In the History view they move the highlighted row.

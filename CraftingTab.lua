@@ -368,6 +368,11 @@ local function RefreshRecipe()
         AddSummary("Yield", makes, makes)
         AddSummary("Unit cost", Cost(craft.unit, craft), Cost(craft30.unit, craft30))
     end
+    -- The auction price that only pays back the unit cost.
+    local function BreakEven(n)
+        return n.cost and ((n.craft.market and APPROX or "") .. ns.Money(ns.BreakEven(n.cost))) or ui.DASH
+    end
+    AddSummary("Break-even price", BreakEven(now), BreakEven(last))
     -- "Price from" names the period's source; a ~ marks a scanned price in either column.
     AddSummary(ns.UseScannedCosts() and "Estimated net sale" or "Average net sale", SaleText(now), SaleText(last),
         now.marketSale and ns.PriceSourceName() or now.sale and "your sales" or nil)

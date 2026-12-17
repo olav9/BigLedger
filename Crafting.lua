@@ -175,6 +175,11 @@ function ns.ScannedSale(itemID)
     return price and price * (1 - AUCTION_CUT)
 end
 
+-- The auction price at which a sale only pays back that cost, after the cut. Deposits aren't in it: a sale returns them.
+function ns.BreakEven(cost)
+    return ceil(cost / (1 - AUCTION_CUT) - 0.001)  -- less a rounding error
+end
+
 -- An ingredient's price from the source, or a vendor's if that's lower. nil if it wasn't scanned.
 local function ScannedPrice(itemID)
     local market, vendor = ns.MarketPrice(itemID), (BigLedgerDB.vendorPrices or {})[itemID]
