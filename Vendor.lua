@@ -21,8 +21,9 @@ local watched = {}       -- [itemID] = { link, unitPrice, have }: items being bo
 local visitEntries = {}  -- [kind:itemID:unitPrice] = entry: repeat buys and sales in one visit share an entry
 local buyback = {}       -- the buyback list as last seen: { price, count, link, itemID }, oldest first
 local returning = {}     -- [itemID] = { have, items }: items being bought back, and their last count in the bags
-local lastBuyback = -math.huge
+local boughtBack = 0     -- buybacks whose rows haven't left the list yet
 local lastSell = -math.huge
+local toSell = 0         -- stacks sold by recent sell actions and not recorded yet, the most that can be new sales
 
 -------------------------------------------------------------------------------
 -- Reading the vendor
@@ -72,8 +73,9 @@ local function LearnPrices()
     end
 end
 
+-- The buyback list, and whether every row is loaded.
 local function ReadBuyback()
-    local list = {}
+    local list, complete = {}, true
     local n = GetNumBuybackItems and GetNumBuybackItems() or 0
     for i = 1, n do
         local _, _, price, count = GetBuybackItemInfo(i)
@@ -81,8 +83,9 @@ local function ReadBuyback()
         local itemID = ns.ItemIDFromLink(link)
             or (C_MerchantFrame and C_MerchantFrame.GetBuybackItemID and C_MerchantFrame.GetBuybackItemID(i))
         list[i] = { price = price or 0, count = count or 1, link = link, itemID = itemID }
+        complete = complete and itemID ~= nil and list[i].price > 0
     end
-    return list
+    return list, complete
 end
 
 -------------------------------------------------------------------------------
@@ -167,9 +170,14 @@ local function CheckPurchases()
 end
 
 local function CheckSales()
-    local list = ReadBuyback()
-    -- A closed vendor may report an empty list; otherwise only buying back the last row empties it.
-    if #list == 0 and GetTime() - lastBuyback > RETURN_WINDOW then return end
+    local list, complete = ReadBuyback()
+    -- Only buybacks make the list shorter. With a full list, a sale first gives one without the older rows;
+    -- comparing with that made them all look new again. A closed vendor may report an empty list too.
+    if not complete or #list < #buyback - boughtBack then
+        ns.Debug("vendor: partial buyback list ignored, rows", #list, "seen", #buyback, "loaded", complete)
+        return
+    end
+    boughtBack = max(0, boughtBack - max(0, #buyback - #list))
 
     -- Rows leave the list when they're bought back, or from the start when it's full, and new ones go to the
     -- end. So the rows seen before are those that still follow the old list's order, and the rest are new.
@@ -188,13 +196,13 @@ local function CheckSales()
         known, at = i, match
     end
     if known < #list and GetTime() - lastSell <= SELL_WINDOW then
-        for i = known + 1, #list do
-            if not list[i].itemID then return end  -- not loaded yet: look again at the next update
-        end
-        for i = known + 1, #list do
+        local first = max(known + 1, #list - toSell + 1)
+        if first > known + 1 then ns.Debug("vendor:", #list - known, "new buyback rows, sold only", toSell) end
+        for i = first, #list do
             local item = list[i]
-            if item.price > 0 then Record("sale", item.itemID, item.link, item.count, item.price) end
+            Record("sale", item.itemID, item.link, item.count, item.price)
         end
+        toSell = toSell - (#list - first + 1)
     elseif known < #list then
         ns.Debug("vendor:", #list - known, "buyback rows without a sell action, ignored")
     end
@@ -231,7 +239,15 @@ local function WatchItem(index, quantity)
 end
 
 local function OnSellAction()
-    if isOpen then lastSell = GetTime() end
+    if not isOpen then return end
+    if GetTime() - lastSell > SELL_WINDOW then toSell = 0 end
+    lastSell = GetTime()
+    toSell = toSell + 1
+end
+
+local function OnSellAllJunk()
+    OnSellAction()
+    toSell = math.huge
 end
 
 local function OnPickupMerchantItem(index)
@@ -241,7 +257,7 @@ end
 
 local function OnBuyback(index)
     if not isOpen then return end
-    lastBuyback = GetTime()
+    boughtBack = boughtBack + 1
     -- The list as it is now, unless the row has already left it.
     local list = ReadBuyback()
     local item = #list < #buyback and buyback[index] or list[index]
@@ -270,7 +286,7 @@ Hook(_G, "BuybackItem", OnBuyback)
 Hook(_G, "SellCursorItem", OnSellAction)
 Hook(_G, "UseContainerItem", OnSellAction)
 Hook(C_Container, "UseContainerItem", OnSellAction)
-Hook(C_MerchantFrame, "SellAllJunkItems", OnSellAction)
+Hook(C_MerchantFrame, "SellAllJunkItems", OnSellAllJunk)
 
 -------------------------------------------------------------------------------
 -- Events
@@ -282,7 +298,7 @@ local function StartVisit()
     wipe(watched)
     wipe(visitEntries)
     wipe(returning)
-    lastSell, lastBuyback = -math.huge, -math.huge
+    lastSell, toSell, boughtBack = -math.huge, 0, 0
     buyback = ReadBuyback()  -- sold on earlier visits
     local name = UnitName("npc")
     vendorName = not (issecretvalue and issecretvalue(name)) and name or nil

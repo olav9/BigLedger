@@ -1,11 +1,14 @@
--- The BigLedger window: entries grouped by item or by day, filtered to today, this week, this month or
+-- The BigLedger window: entries grouped by item or by day, filtered to a day, a week, a month or
 -- everything, for this character or all characters. Clicking a row opens its transactions.
 -- Opened with /bl. Loaded after BigLedger.lua;
 -- uses ns.EconomyCharacters, ns.char, ns.EntryName, ns.ItemIDFromLink, ns.ItemIDForName and ns.Money.
 
 local ADDON, ns = ...
 
-local WIDTH, HEIGHT = 860, 500
+local WIDTH, HEIGHT = 860, 512
+-- The top bar: first the time shown and whose data, then the filters or an item's bar, then the headers.
+-- What every tab has is on the left, what only one tab has on the right.
+local TOP_Y, BAR_Y, HEADER_Y = -33, -67, -102
 local ROW_HEIGHT = 22
 local ICON_SIZE = 18
 local PORTRAIT_WIDTH = 64  -- the top bar starts to the right of the portrait
@@ -62,6 +65,8 @@ local KIND_TEXT = {
 
 local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck, craftedCheck, scannedCheck
 local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
+local periodNav   -- the arrows and name of the day, week or month shown
+local viewedAt    -- start of the earlier one picked with the arrows, or nil for the current; not saved
 local Refresh, ShowItem  -- defined below; the row and button handlers call them
 
 -- The transactions screen: detail is the clicked row's { key, name, link, itemID, junk, mixed }, or nil
@@ -91,7 +96,32 @@ local owners = {}  -- [entry] = character key, rebuilt on each refresh
 -- Filters last for the session only, so the window never opens with a forgotten filter after a reload.
 local searchText = ""    -- lower case
 local category           -- nil for all, or { class = classID, subclass = subClassID or nil, text = label }
-local categoryButton, categoryMenu
+local kindFilter         -- nil for all, or the kind of entry the ledger tab shows
+local categoryButton, categoryMenu, kindButton
+
+local KIND_OPTIONS = {
+    { text = "All types" },
+    { kind = "purchase", text = "Bought" },
+    { kind = "sale", text = "Sold" },
+    { kind = "listing", text = "Listed" },
+    { kind = "cancelled", text = "Cancelled" },
+    { kind = "expired", text = "Expired" },
+    { kind = "disenchant", text = "Disenchanted" },
+}
+
+-- Kinds without columns of their own: with only these listed, the Bought and Spent columns show their count
+-- and this amount instead.
+local OTHER_KINDS = {
+    listing = { text = "Asking price", field = "price" },
+    cancelled = { text = "Deposit lost", field = "deposit" },
+    expired = { text = "Deposit lost", field = "deposit" },
+    disenchant = { text = "" },
+}
+
+-- The kind of entry to show, or nil for all. Only the ledger tab has this filter.
+local function KindFilter()
+    return tab == "ledger" and kindFilter or nil
+end
 
 local function Settings()
     BigLedgerDB.window = BigLedgerDB.window or {}
@@ -149,6 +179,11 @@ local function InHistoryView()
     return tab == "ledger" and Settings().view == "day" and not (detail and detail.auction)
 end
 
+-- What the arrows step through: the selected period, or what a row covers in the History view.
+local function ShownPeriod()
+    return InHistoryView() and Grouping() or CurrentPeriod()
+end
+
 -------------------------------------------------------------------------------
 -- Data
 -------------------------------------------------------------------------------
@@ -165,6 +200,70 @@ local function PeriodStart(period, at)
         t.day = 1
     end
     return time(t)
+end
+
+-- Start of the day, week or month after the one starting at start. It aims half a day past it, safe from DST.
+local PERIOD_DAYS = { today = 1.5, week = 7.5, month = 31.5 }
+local function NextStart(period, start)
+    return PeriodStart(period, start + PERIOD_DAYS[period] * 86400)
+end
+
+-- Start and end of the shown day, week or month. The end is nil for the current one and for everything.
+local function PeriodRange(period)
+    if period == "all" or not viewedAt then return PeriodStart(period) end
+    return viewedAt, NextStart(period, viewedAt)
+end
+
+-- The name of the day, week or month starting at start.
+local function PeriodName(period, start)
+    if period == "month" then return date("%B %Y", start) end
+    if period == "week" then
+        return date("%d %b", start) .. " - " .. date("%d %b", start + 6.5 * 86400)  -- noon, safe from DST
+    end
+    return date("%a %d %b", start)
+end
+
+-- Whether anything was recorded before that time.
+local function HasEarlier(start)
+    for _, char in pairs(Settings().allChars and ns.EconomyCharacters() or { ns.char }) do
+        for _, list in ipairs({ char.entries or {}, char.crafts or {} }) do
+            for _, e in ipairs(list) do
+                if e.time and e.time < start then return true end
+            end
+        end
+    end
+    return false
+end
+
+-- Shows the day, week or month starting at start.
+local function ViewPeriod(period, start)
+    viewedAt = start < PeriodStart(period) and start or nil
+end
+
+-- Scrolls the list to the row of the selected day, week or month, if it's out of sight.
+local function ScrollToSelected()
+    for i, row in ipairs(rows) do
+        if row:IsShown() and row.selected:IsShown() then
+            local top, height = (i - 1) * ROW_HEIGHT, scroll:GetHeight()
+            local at = scroll:GetVerticalScroll()
+            if top < at then
+                scroll:SetVerticalScroll(top)
+            elseif top + ROW_HEIGHT > at + height then
+                scroll:SetVerticalScroll(top + ROW_HEIGHT - height)
+            end
+            return
+        end
+    end
+end
+
+-- To the previous (-1) or next (1) day, week or month. The History view moves its highlighted row, or the open one.
+local function StepPeriod(step)
+    local period = ShownPeriod()
+    if period == "all" then return end
+    local start = PeriodRange(period)
+    ViewPeriod(period, step < 0 and PeriodStart(period, start - 1) or NextStart(period, start))
+    Refresh()
+    if InHistoryView() and not detail then ScrollToSelected() end
 end
 
 -- The entries to show: this character's, or those of every character
@@ -259,11 +358,12 @@ local function MatchesFilter(e)
     return true
 end
 
--- The categories of the entries in the period, as menu options: each class, then its subclasses if it has several.
-local function CategoryOptions(entries, since)
+-- The categories of the entries in the period (those without a time always count), as menu options: each class,
+-- then its subclasses if it has several.
+local function CategoryOptions(entries, since, till)
     local classes, byID = {}, {}
     for _, e in ipairs(entries) do
-        local info = (e.time or 0) >= since and ItemClass(e)
+        local info = (not e.time or ns.InRange(e.time, since, till)) and ItemClass(e)
         if info then
             local c = byID[info.class]
             if not c then
@@ -292,25 +392,22 @@ local function CategoryOptions(entries, since)
     return options
 end
 
--- The History view's row for a time: a sortable key and a name.
+-- The History view's row for a time: a sortable key, a name and when it starts.
 local function TimeRow(at)
     local grouping = Grouping()
     local start = PeriodStart(grouping, at)
-    local key = date("%Y-%m-%d", start)
-    if grouping == "month" then return key, date("%B %Y", start) end
-    if grouping == "week" then
-        return key, date("%d %b", start) .. " - " .. date("%d %b", start + 6.5 * 86400)  -- noon, safe from DST
-    end
-    return key, date("%a %d %b", start)
+    return date("%Y-%m-%d", start), PeriodName(grouping, start), start
 end
 
-local function BuildGroups(since, view, allChars)
+local function BuildGroups(since, till, view, allChars)
     local groups, byKey = {}, {}
+    local kind = KindFilter()
+    local other = OTHER_KINDS[kind or ""]
     for _, e in ipairs(SourceEntries(allChars)) do
-        if (e.time or 0) >= since and MatchesFilter(e) then
-            local key, name
+        if ns.InRange(e.time, since, till) and (not kind or e.kind == kind) and MatchesFilter(e) then
+            local key, name, start
             if view == "day" then
-                key, name = TimeRow(e.time)
+                key, name, start = TimeRow(e.time)
             elseif e.junk then
                 -- Grey items sold to a vendor share one row.
                 key, name = "junk:", "Junk"
@@ -321,7 +418,7 @@ local function BuildGroups(since, view, allChars)
             local g = byKey[key]
             if not g then
                 g = NewGroup(key, name)
-                if view == "day" then g.sortName = key end
+                if view == "day" then g.sortName, g.start = key, start end
                 g.junk = e.junk
                 g.mixed = view == "day" or e.junk  -- holds several items
                 byKey[key] = g
@@ -332,6 +429,11 @@ local function BuildGroups(since, view, allChars)
                 g.itemID = g.itemID or e.itemID or ns.ItemIDFromLink(e.link)
             end
             AddToGroup(g, e)
+            if other then
+                g.lastTrade = max(g.lastTrade, e.time or 0)
+                g.otherCount = (g.otherCount or 0) + (e.count or 1)
+                g.otherAmount = (g.otherAmount or 0) + (other.field and e[other.field] or 0)
+            end
         end
     end
     for _, g in ipairs(groups) do
@@ -351,13 +453,13 @@ local function BuildGroups(since, view, allChars)
     return groups
 end
 
--- One item's entries, whatever the view and filters. They match by name, or by item ID unless the
+-- One item's entries, whatever the view and filters, or only those of a kind (optional). They match by name, or by item ID unless the
 -- item has a suffix ("of the Bear"), since its variants share one ID.
-local function ItemGroup(itemID, name, suffixed, since, allChars)
+local function ItemGroup(itemID, name, suffixed, since, till, allChars, kind)
     local g = NewGroup(name or "?", name or "?")
     g.itemID = itemID
     for _, e in ipairs(SourceEntries(allChars)) do
-        if (e.time or 0) >= since
+        if ns.InRange(e.time, since, till) and (not kind or e.kind == kind)
             and ((name and ns.EntryName(e) == name) or (not suffixed and e.itemID == itemID)) then
             AddToGroup(g, e)
         end
@@ -382,8 +484,8 @@ end
 local SORTERS = {
     recent = function(g) return g.lastTrade end,
     item = function(g) return g.sortName end,
-    bought = function(g) return g.bought end,
-    spent = function(g) return g.spent end,
+    bought = function(g) return g.otherCount or g.bought end,
+    spent = function(g) return g.otherAmount or g.spent end,
     sold = function(g) return g.sold end,
     earned = function(g) return g.earned end,
     profit = function(g) return g.profit end,
@@ -467,7 +569,9 @@ local function MakesText(craft)
     return craft.min == craft.max and tostring(craft.min) or (craft.min .. "-" .. craft.max)
 end
 
+-- "This week", or the dates of an earlier one.
 local function PeriodLabel(period)
+    if viewedAt and period ~= "all" then return PeriodName(period, viewedAt) end
     for _, p in ipairs(PERIODS) do
         if p.key == period then return p.long end
     end
@@ -487,14 +591,18 @@ end
 -- { { label, craft, cost, margin }, ... }, or nil without a known recipe. Each uses the purchases and
 -- sales of its own time.
 local function CraftWindows(g, itemID, period)
-    local craft = ns.CraftCost(itemID, PeriodStart(period))
+    if KindFilter() then  -- the margin needs the sales, also when they're filtered out
+        local since, till = PeriodRange(period)
+        g = ItemGroup(itemID, g.name, true, since, till, Settings().allChars)
+    end
+    local craft = ns.CraftCost(itemID, PeriodRange(period))
     if not craft then return end
     local cost, margin = CraftTexts(g, craft, itemID)
     local windows = { { label = PeriodLabel(period), craft = craft, cost = cost, margin = margin } }
 
     local since = time() - CRAFT_DAYS * 86400
-    craft = ns.CraftCost(itemID, since, nil, craft.recipeID)
-    cost, margin = CraftTexts(ItemGroup(itemID, g.name, true, since, Settings().allChars), craft, itemID)
+    craft = ns.CraftCost(itemID, since, nil, nil, craft.recipeID)
+    cost, margin = CraftTexts(ItemGroup(itemID, g.name, true, since, nil, Settings().allChars), craft, itemID)
     windows[2] = { label = format("Last %d days", CRAFT_DAYS), craft = craft, cost = cost, margin = margin }
     return windows
 end
@@ -505,13 +613,13 @@ local function AddGroupStats(g)
     local before = GameTooltip:NumLines()
     if not g.mixed and g.bought > 0 then AddStat("Average paid", ns.Money(g.spent / g.bought) .. " each") end
     if not g.mixed and g.ahSold > 0 then AddStat("Average sale price", ns.Money(g.gross / g.ahSold) .. " each") end
-    for _, w in ipairs(not g.mixed and CraftWindows(g, g.itemID, Settings().period) or {}) do
+    for _, w in ipairs(not g.mixed and CraftWindows(g, g.itemID, CurrentPeriod()) or {}) do
         AddStat("Crafting cost each  |cff808080" .. w.label .. "|r", w.cost)
         if w.margin then AddStat("Margin each, after the cut  |cff808080" .. w.label .. "|r", w.margin) end
     end
     if g.cut > 0 then AddStat("Auction house cut", ns.Money(g.cut)) end
     if g.lost > 0 then AddStat("Deposits lost", ns.Money(g.lost)) end
-    local rate = SellThrough(g.ahSold, g.cancelled, g.expired)
+    local rate = not KindFilter() and SellThrough(g.ahSold, g.cancelled, g.expired)  -- needs every kind
     if rate then
         AddStat("Sell-through", format("%d%%  |cffa0a0a0(%d sold, %d cancelled, %d expired)|r",
             rate, g.ahSold, g.cancelled, g.expired))
@@ -601,6 +709,7 @@ end
 local function OpenDetail(g)
     detail = { key = g.key, name = g.name, link = g.link, itemID = g.itemID, junk = g.junk, mixed = g.mixed,
         period = g.period }
+    if g.start then ViewPeriod(Grouping(), g.start) end  -- a History row
     GameTooltip:Hide()
     detailScroll:SetVerticalScroll(0)
     Refresh()
@@ -630,6 +739,11 @@ local function CreateRow(i)
     row.icon:SetSize(ICON_SIZE, ICON_SIZE)
     row.icon:SetPoint("LEFT", 2, 0)
     row.cells = CreateCells(row, COLUMNS)
+    -- Marks the History view's selected day, week or month.
+    row.selected = row:CreateTexture(nil, "BACKGROUND", nil, 1)
+    row.selected:SetAllPoints()
+    row.selected:SetColorTexture(1, 0.82, 0, 0.18)
+    row.selected:Hide()
 
     row:SetScript("OnEnter", ShowRowTooltip)
     row:SetScript("OnLeave", GameTooltip_Hide)
@@ -665,6 +779,7 @@ local DEPOSIT_TEXT = {
     cancelled = "Deposit lost",
 }
 
+-- One transaction, with exact amounts.
 local function ShowEntryTooltip(row)
     local e = row.entry
     if not e then return end
@@ -674,13 +789,13 @@ local function ShowEntryTooltip(row)
     GameTooltip:AddDoubleLine((KIND_TEXT[e.kind] or e.kind) .. (count > 1 and (" x" .. count) or ""),
         date("%Y-%m-%d %H:%M", e.time), 1, 1, 1, 1, 1, 1)
     if e.price then
-        AddStat(e.kind == "listing" and "Asking price" or "Price", ns.Money(e.price))
-        if count > 1 then AddStat("Each", ns.Money(e.price / count)) end
+        AddStat(e.kind == "listing" and "Asking price" or "Price", ns.ExactMoney(e.price))
+        if count > 1 then AddStat("Each", ns.ExactMoney(e.price / count)) end
     end
-    if e.cut then AddStat("Auction house cut", ns.Money(e.cut)) end
-    if e.deposit and DEPOSIT_TEXT[e.kind] then AddStat(DEPOSIT_TEXT[e.kind], ns.Money(e.deposit)) end
+    if e.cut then AddStat("Auction house cut", ns.ExactMoney(e.cut)) end
+    if e.deposit and DEPOSIT_TEXT[e.kind] then AddStat(DEPOSIT_TEXT[e.kind], ns.ExactMoney(e.deposit)) end
     if e.kind == "disenchant" then AddStat("Materials", ns.MaterialsText(e.materials)) end
-    if e.net then AddStat("Received in the mail", ns.Money(e.net)) end
+    if e.net then AddStat("Received in the mail", ns.ExactMoney(e.net)) end
     if e.source == "vendor" then AddStat("Vendor", e.vendor or "?") end
     if PlayerName(e) then AddStat(e.kind == "purchase" and "Seller" or "Buyer", PlayerName(e)) end
     if OwnerName(e) then AddStat("Character", OwnerName(e)) end
@@ -745,8 +860,8 @@ local function FillDetailRow(row, e, timeOnly, mixed)
 end
 
 local function FillCells(cells, g)
-    cells[2]:SetText(CountText(g.bought))
-    cells[3]:SetText(MoneyText(g.bought, g.spent))
+    cells[2]:SetText(CountText(g.otherCount or g.bought))
+    cells[3]:SetText(g.otherAmount and MoneyText(0, g.otherAmount) or MoneyText(g.bought, g.spent))
     cells[4]:SetText(CountText(g.sold))
     cells[5]:SetText(MoneyText(g.sold, g.earned))
     cells[6]:SetText((g.spent == 0 and g.earned == 0 and g.lost == 0) and DASH or SignedMoney(g.profit))
@@ -761,11 +876,17 @@ local TIME_HEADERS = { today = "Day", week = "Week", month = "Month" }
 local function UpdateButtons()
     local s = Settings()
     local historyView = InHistoryView()
-    local period = historyView and Grouping() or CurrentPeriod()
+    local period = ShownPeriod()
     local view = detail and detail.auction and "item" or s.view
     for _, b in ipairs(periodButtons) do
         if b.key == period then b:LockHighlight() else b:UnlockHighlight() end
         if b.key == "all" then b:SetShown(not historyView) end  -- one row for everything is the totals row
+    end
+    periodNav:SetShown(period ~= "all")
+    if periodNav:IsShown() then
+        periodNav.label:SetText(PeriodLabel(period))
+        periodNav.previous:SetEnabled(HasEarlier((PeriodRange(period))))
+        periodNav.next:SetEnabled(viewedAt ~= nil)
     end
     for _, b in ipairs(viewButtons) do
         if b.key == view then b:LockHighlight() else b:UnlockHighlight() end
@@ -778,9 +899,15 @@ local function UpdateButtons()
     scannedCheck.label:SetFontObject(source and "GameFontHighlight" or "GameFontDisable")
     categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
     categoryButton.clear:SetShown(category ~= nil)
+    for _, option in ipairs(KIND_OPTIONS) do
+        if option.kind == kindFilter then kindButton.label:SetText(option.text) end
+    end
+    local other = OTHER_KINDS[kindFilter or ""]
     local sort, desc = Sorting()
     for _, h in ipairs(headerButtons) do
         local text = h.text
+        if other and h.sort == "bought" then text = "Count" end
+        if other and h.sort == "spent" then text = other.text end
         if h.sort == "item" and s.view == "day" then text = TIME_HEADERS[Grouping()] end
         if h.sort == sort then text = text .. (desc and " |cffffd100v|r" or " |cffffd100^|r") end
         h.label:SetText(text)
@@ -797,7 +924,7 @@ local function StatsText(g, averages)
     end
     parts[#parts + 1] = "Auction house cut " .. ns.Money(g.cut)
     parts[#parts + 1] = "Deposits lost " .. ns.Money(g.lost)
-    local rate = SellThrough(g.ahSold, g.cancelled, g.expired)
+    local rate = not KindFilter() and SellThrough(g.ahSold, g.cancelled, g.expired)  -- needs every kind
     if rate then parts[#parts + 1] = format("Sell-through %d%%", rate) end
     return table.concat(parts, "    ")
 end
@@ -816,6 +943,7 @@ local function ShowCraftTooltip(self)
             local left = (link or name or ("item " .. part.itemID)) .. (part.count > 1 and (" x" .. part.count) or "")
             local right = part.unit and ns.Money(part.unit * part.count) or "|cffa0a0a0no purchases|r"
             if part.crafted then right = "|cffa0a0a0crafted|r  " .. right end
+            if part.later then right = "|cffa0a0a0later price|r  " .. right end
             if part.vendor then right = "|cffa0a0a0vendor price|r  " .. right end
             if part.older then right = "|cffa0a0a0older price|r  " .. right end
             if part.market then right = "|cffa0a0a0" .. ns.PriceSourceName() .. "|r  " .. right end
@@ -832,7 +960,7 @@ end
 -- Two lines at the right of the bar: the selected period, and the last CRAFT_DAYS.
 local function UpdateCraft(group)
     local windows = not detail.mixed
-        and CraftWindows(group, detail.itemID, detail.period or Settings().period) or nil
+        and CraftWindows(group, detail.itemID, CurrentPeriod()) or nil
     local box = detailBar.craft
     box.windows = windows
     box:SetShown(windows ~= nil)
@@ -888,7 +1016,8 @@ local function RefreshDetail(group, byDay)
         detailRows[i].entry = nil
     end
     detailContent:SetHeight(max(1, n * ROW_HEIGHT))
-    emptyText:SetText("Nothing recorded in this period.")
+    emptyText:SetText((filtered or KindFilter()) and "Nothing matches the filter in this period."
+        or "Nothing recorded in this period.")
     emptyText:SetShown(n == 0)
     local count, counts = TotalCounts(group)
     detailTotals.cells[3]:SetText(not detail.mixed and counts or "")
@@ -901,6 +1030,7 @@ end
 Refresh = function()
     if not (frame and frame:IsShown() and ns.char) then return end
     local s = Settings()
+    local since, till = PeriodRange(CurrentPeriod())
     local byDay = s.view == "day"
     local ledger, crafting, options = tab == "ledger", tab == "crafting", tab == "options"
     local disenchanting = tab == "disenchanting"
@@ -908,7 +1038,18 @@ Refresh = function()
         or (disenchanting and not ns.DisenchantingTab.InItem())
     for _, part in ipairs(commonParts) do part:SetShown(not options) end
     for _, part in ipairs(viewButtons) do part:SetShown(ledger) end
+    kindButton:SetShown(ledger)
     for _, part in ipairs(filterParts) do part:SetShown(filters) end
+    -- At the ends of the filters' row, or in the one above when an item's bar takes its place.
+    allCharsCheck:ClearAllPoints()
+    kindButton:ClearAllPoints()
+    if filters then
+        kindButton:SetPoint("TOPRIGHT", -14, BAR_Y + 1)
+        allCharsCheck:SetPoint("TOPLEFT", 12, BAR_Y + 1)
+    else
+        allCharsCheck:SetPoint("LEFT", periodNav, "RIGHT", 12, 0)
+        kindButton:SetPoint("RIGHT", viewButtons[1], "LEFT", -8, 0)
+    end
     for _, part in ipairs(listParts) do part:SetShown(ledger and not detail) end
     for _, part in ipairs(detailParts) do part:SetShown(ledger and detail ~= nil) end
     craftedCheck:SetShown(crafting and filters)
@@ -939,10 +1080,16 @@ Refresh = function()
         local name, link = AuctionItemName(key)
         detail.name, detail.link = name or detail.name, link
         local suffixed = key.itemSuffix ~= nil and key.itemSuffix ~= 0
-        RefreshDetail(ItemGroup(key.itemID, name, suffixed, PeriodStart(detail.period or s.period), s.allChars), false)
+        RefreshDetail(ItemGroup(key.itemID, name, suffixed, since, till, s.allChars, KindFilter()), false)
         return
     end
-    local groups = BuildGroups(byDay and 0 or PeriodStart(CurrentPeriod()), s.view, s.allChars)
+    local selected, selectedName  -- the History view's selected row
+    if byDay then
+        since, till = 0, nil
+        selected, selectedName = TimeRow((PeriodRange(Grouping())))
+        if detail then detail.key, detail.name = selected, selectedName end  -- the arrows may have moved it
+    end
+    local groups = BuildGroups(since, till, s.view, s.allChars)
     if detail then
         local group
         for _, g in ipairs(groups) do
@@ -958,8 +1105,13 @@ Refresh = function()
         for _, field in ipairs({ "bought", "spent", "sold", "earned", "ahSold", "cut", "lost", "cancelled", "expired" }) do
             sum[field] = sum[field] + g[field]
         end
+        if g.otherCount then
+            sum.otherCount = (sum.otherCount or 0) + g.otherCount
+            sum.otherAmount = (sum.otherAmount or 0) + g.otherAmount
+        end
         local row = rows[i] or CreateRow(i)
         row.group = g
+        row.selected:SetShown(byDay and g.key == selected)
         row.icon:SetShown(not byDay)
         if not byDay then row.icon:SetTexture(Icon(g)) end
         row.cells[1]:SetText(g.link or g.name)
@@ -971,7 +1123,7 @@ Refresh = function()
         rows[i].group = nil
     end
     content:SetHeight(max(1, #groups * ROW_HEIGHT))
-    emptyText:SetText(((searchText ~= "" or category) and "Nothing matches the filter" or "Nothing recorded")
+    emptyText:SetText(((searchText ~= "" or category or kindFilter) and "Nothing matches the filter" or "Nothing recorded")
         .. (byDay and "." or " in this period."))
     emptyText:SetShown(#groups == 0)
 
@@ -993,12 +1145,17 @@ local function SavePosition()
     Settings().position = { point, relativePoint, x, y }
 end
 
+local TOGGLE_WIDTH, TOGGLE_GAP = 60, 2
+
+-- The width of n buttons beside each other.
+local function ToggleWidth(n) return n * (TOGGLE_WIDTH + TOGGLE_GAP) - TOGGLE_GAP end
+
 local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoint, x, y)
     local prev
     for _, item in ipairs(list) do
         local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-        b:SetSize(72, 22)
-        if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint(anchorPoint, anchor, anchorPoint, x, y) end
+        b:SetSize(TOGGLE_WIDTH, 22)
+        if prev then b:SetPoint("LEFT", prev, "RIGHT", TOGGLE_GAP, 0) else b:SetPoint(anchorPoint, anchor, anchorPoint, x, y) end
         b:SetText(item.text)
         b.key = item.key
         b:SetScript("OnClick", function()
@@ -1008,6 +1165,8 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
             elseif detail then
                 detail.period = nil
             end
+            -- A period button always goes to the current day, week or month.
+            if settingKey == "period" then viewedAt = nil end
             Settings()[settingKey] = item.key
             Refresh()
         end)
@@ -1016,6 +1175,27 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
         prev = b
     end
     return prev
+end
+
+-- The arrows around the name of the shown day, week or month.
+local function CreatePeriodNav(x, y)
+    periodNav = CreateFrame("Frame", nil, frame)
+    periodNav:SetSize(154, 22)
+    periodNav:SetPoint("TOPLEFT", x, y)
+    local function Arrow(text, point, step)
+        local b = CreateFrame("Button", nil, periodNav, "UIPanelButtonTemplate")
+        b:SetSize(22, 22)
+        b:SetPoint(point)
+        b:SetText(text)
+        b:SetScript("OnClick", function() StepPeriod(step) end)
+        return b
+    end
+    periodNav.previous, periodNav.next = Arrow("<", "LEFT", -1), Arrow(">", "RIGHT", 1)
+    periodNav.label = periodNav:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    periodNav.label:SetPoint("LEFT", 22, 0)
+    periodNav.label:SetPoint("RIGHT", -22, 0)
+    periodNav.label:SetWordWrap(false)
+    commonParts[#commonParts + 1] = periodNav
 end
 
 -- A labelled checkbox; clicking the label works too. The caller places it and sets its state.
@@ -1037,10 +1217,11 @@ local function FilterChanged()
     scroll:SetVerticalScroll(0)
     ns.CraftingTab.ScrollToTop()
     ns.DisenchantingTab.ScrollToTop()
+    detailScroll:SetVerticalScroll(0)
     Refresh()
 end
 
--- The category menu. Its parent is a screen-wide button, so a click anywhere else closes it.
+-- The menu of the category and type filters. Its parent is a screen-wide button, so a click anywhere else closes it.
 local MENU_ROW, MENU_WIDTH = 18, 190
 
 -- Grey fill (0-1) with the tooltip's rounded border. The frame needs BackdropTemplate.
@@ -1065,7 +1246,6 @@ local function CreateCategoryMenu()
 
     local menu = CreateFrame("Frame", nil, closer, "BackdropTemplate")
     menu:SetFrameLevel(closer:GetFrameLevel() + 5)
-    menu:SetPoint("TOPLEFT", categoryButton, "BOTTOMLEFT", 0, -2)
     menu:SetClampedToScreen(true)
     menu:EnableMouse(true)
     SetRoundedBackdrop(menu, 0.05)
@@ -1074,21 +1254,17 @@ local function CreateCategoryMenu()
     return closer
 end
 
-local function ToggleCategoryMenu()
-    if categoryMenu:IsShown() then
-        categoryMenu:Hide()
-        return
-    end
-    local s = Settings()
-    local entries = tab == "crafting" and ns.CraftingTab.Items()
-        or tab == "disenchanting" and ns.DisenchantingTab.Items() or SourceEntries(s.allChars)
-    local options = CategoryOptions(entries, InHistoryView() and 0 or PeriodStart(CurrentPeriod()))
+-- Opens the menu under the button. options: { text, indent }; isSelected(option) marks the current one, and
+-- pick(option) is called with the one clicked.
+local function ShowMenu(button, width, options, isSelected, pick)
     local menu, buttons = categoryMenu.menu, categoryMenu.buttons
+    categoryMenu.pick = pick
+    menu:ClearAllPoints()
+    menu:SetPoint("TOPLEFT", button, "BOTTOMLEFT", 0, -2)
     for i, option in ipairs(options) do
         local b = buttons[i]
         if not b then
             b = CreateFrame("Button", nil, menu)
-            b:SetSize(MENU_WIDTH - 8, MENU_ROW)
             b:SetPoint("TOPLEFT", 4, -4 - (i - 1) * MENU_ROW)
             local highlight = b:CreateTexture(nil, "HIGHLIGHT")
             highlight:SetAllPoints()
@@ -1097,28 +1273,56 @@ local function ToggleCategoryMenu()
             b.label:SetJustifyH("LEFT")
             b.label:SetWordWrap(false)
             b:SetScript("OnClick", function(self)
-                category = not self.option.all and self.option or nil
                 categoryMenu:Hide()
+                categoryMenu.pick(self.option)
                 FilterChanged()
             end)
             buttons[i] = b
         end
+        b:SetSize(width - 8, MENU_ROW)
         b.option = option
         b.label:ClearAllPoints()
         b.label:SetPoint("LEFT", option.indent and 18 or 4, 0)
         b.label:SetPoint("RIGHT", -4, 0)
-        local selected
-        if category then
-            selected = option.class == category.class and option.subclass == category.subclass
-        else
-            selected = option.all
-        end
-        b.label:SetText(selected and ("|cffffd100" .. option.text .. "|r") or option.text)
+        b.label:SetText(isSelected(option) and ("|cffffd100" .. option.text .. "|r") or option.text)
         b:Show()
     end
     for i = #options + 1, #buttons do buttons[i]:Hide() end
-    menu:SetSize(MENU_WIDTH, #options * MENU_ROW + 8)
+    menu:SetSize(width, #options * MENU_ROW + 8)
     categoryMenu:Show()
+end
+
+local function ShowCategoryMenu()
+    local s = Settings()
+    local entries = tab == "crafting" and ns.CraftingTab.Items()
+        or tab == "disenchanting" and ns.DisenchantingTab.Items() or SourceEntries(s.allChars)
+    local since, till = PeriodRange(InHistoryView() and "all" or CurrentPeriod())
+    local options = CategoryOptions(entries, since, till)
+    ShowMenu(categoryButton, MENU_WIDTH, options, function(option)
+        if not category then return option.all end
+        return option.class == category.class and option.subclass == category.subclass
+    end, function(option) category = not option.all and option or nil end)
+end
+
+local function ShowKindMenu()
+    ShowMenu(kindButton, 110, KIND_OPTIONS, function(option) return option.kind == kindFilter end,
+        function(option) kindFilter = option.kind end)
+end
+
+-- A flat grey button that opens a menu. Its label leaves room at the right.
+local function CreateMenuButton(width, room, onClick)
+    local button = CreateFrame("Button", nil, frame, "BackdropTemplate")
+    button:SetSize(width, 24)
+    SetRoundedBackdrop(button, 0.2)
+    button:SetScript("OnEnter", function(self) self:SetBackdropColor(0.3, 0.3, 0.3, 1) end)
+    button:SetScript("OnLeave", function(self) self:SetBackdropColor(0.2, 0.2, 0.2, 1) end)
+    button:SetScript("OnClick", onClick)
+    button.label = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    button.label:SetPoint("LEFT", 8, 0)
+    button.label:SetPoint("RIGHT", -room, 0)
+    button.label:SetJustifyH("LEFT")
+    button.label:SetWordWrap(false)
+    return button
 end
 
 local function CreateScrollList(headerY, parent)
@@ -1148,7 +1352,7 @@ end
 local function CreateFilters(y)
     local search = CreateFrame("EditBox", "BigLedgerSearchBox", frame, "SearchBoxTemplate")
     search:SetSize(220, 22)
-    search:SetPoint("TOPLEFT", 18, y)
+    search:SetPoint("TOPLEFT", 12 + 24 + 2 + allCharsCheck.label:GetStringWidth() + 20, y)
     search:SetAutoFocus(false)
     search:HookScript("OnTextChanged", function(self)
         local text = strtrim(self:GetText() or ""):lower()
@@ -1158,18 +1362,8 @@ local function CreateFilters(y)
     end)
 
     -- A flat grey button: "Filter", or "Filter: <category>" with an x that clears it.
-    categoryButton = CreateFrame("Button", nil, frame, "BackdropTemplate")
-    categoryButton:SetSize(MENU_WIDTH, 24)
+    categoryButton = CreateMenuButton(MENU_WIDTH, 24, ShowCategoryMenu)
     categoryButton:SetPoint("LEFT", search, "RIGHT", 10, 0)
-    SetRoundedBackdrop(categoryButton, 0.2)
-    categoryButton:SetScript("OnEnter", function(self) self:SetBackdropColor(0.3, 0.3, 0.3, 1) end)
-    categoryButton:SetScript("OnLeave", function(self) self:SetBackdropColor(0.2, 0.2, 0.2, 1) end)
-    local label = categoryButton:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    label:SetPoint("LEFT", 8, 0)
-    label:SetPoint("RIGHT", -24, 0)
-    label:SetJustifyH("LEFT")
-    label:SetWordWrap(false)
-    categoryButton.label = label
 
     local clear = CreateFrame("Button", nil, categoryButton)
     clear:SetSize(18, 18)
@@ -1188,7 +1382,10 @@ local function CreateFilters(y)
     categoryButton.clear = clear
 
     categoryMenu = CreateCategoryMenu()
-    categoryButton:SetScript("OnClick", ToggleCategoryMenu)
+
+    -- The type filter, which also works on the transactions screen. Refresh places it.
+    kindButton = CreateMenuButton(96, 6, ShowKindMenu)
+
     filterParts[#filterParts + 1] = search
     filterParts[#filterParts + 1] = categoryButton
 end
@@ -1242,13 +1439,13 @@ local function CreateDetail(barY, headerY)
 
     -- Crafting cost and margin at the right end; hovering lists the ingredients.
     local craftBox = CreateFrame("Frame", nil, detailBar)
-    craftBox:SetSize(400, 26)
+    craftBox:SetSize(425, 26)
     craftBox:SetPoint("RIGHT", -8, 0)
     craftBox:EnableMouse(true)
     craftBox.lines = {}
     for i = 1, 2 do
         local line = {}
-        for _, cell in ipairs({ { "margin", 0, 130 }, { "cost", -135, 185 }, { "label", -325, 75 } }) do
+        for _, cell in ipairs({ { "margin", 0, 130 }, { "cost", -135, 185 }, { "label", -325, 100 } }) do
             local fs = craftBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             fs:SetPoint("RIGHT", cell[2], i == 1 and 7 or -7)
             fs:SetWidth(cell[3])
@@ -1482,26 +1679,26 @@ local function CreateWindow()
     end
     tinsert(UISpecialFrames, "BigLedgerFrame")  -- Escape closes it
 
-    CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", PORTRAIT_WIDTH, -30)
-    local lastView = CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", PORTRAIT_WIDTH + 326, -30)
+    CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", PORTRAIT_WIDTH, TOP_Y)
+    CreatePeriodNav(PORTRAIT_WIDTH + ToggleWidth(#PERIODS) + 14, TOP_Y)
+    CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", WIDTH - 14 - ToggleWidth(#VIEWS), TOP_Y)
 
     allCharsCheck = CreateCheck(frame, "All characters", function(on) Settings().allChars = on end)
-    allCharsCheck:SetPoint("LEFT", lastView, "RIGHT", 16, 0)
     commonParts[#commonParts + 1] = allCharsCheck
     -- On the crafting tab, also on a recipe page. Greyed out without a price source.
-    scannedCheck = CreateCheck(frame, "Use scanned prices", function(on) Settings().scannedCosts = on end)
-    scannedCheck:SetPoint("LEFT", allCharsCheck.label, "RIGHT", 14, 0)
-    -- Only on the crafting tab's list, beside its filters.
+    scannedCheck = CreateCheck(frame, "Use estimates", function(on) Settings().scannedCosts = on end)
+    scannedCheck:SetPoint("TOPRIGHT", -(scannedCheck.label:GetStringWidth() + 18), TOP_Y + 1)
+    -- Only on the crafting tab's list, under the other one.
     craftedCheck = CreateCheck(frame, "Crafted only", function(on)
         Settings().craftedOnly = on
         ns.CraftingTab.ScrollToTop()
     end)
 
-    CreateFilters(-58)
-    craftedCheck:SetPoint("LEFT", categoryButton, "RIGHT", 10, 0)
+    CreateFilters(BAR_Y)
+    craftedCheck:SetPoint("TOPLEFT", scannedCheck, "TOPLEFT", 0, BAR_Y - TOP_Y)
 
     -- Column headers; clicking one sorts by it, clicking again reverses.
-    local headerY = -90
+    local headerY = HEADER_Y
     StyleWindow(headerY + 4)
     for _, col in ipairs(COLUMNS) do
         local h = CreateFrame("Button", nil, frame)
@@ -1532,7 +1729,7 @@ local function CreateWindow()
     totals = CreateTotals(COLUMNS)
     listParts[#listParts + 1] = scroll
     listParts[#listParts + 1] = totals
-    CreateDetail(-57, headerY)
+    CreateDetail(BAR_Y + 1, headerY)
 
     -- Fees and sell-through for the period.
     statsLine = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1540,8 +1737,8 @@ local function CreateWindow()
     statsLine:SetTextColor(GREY, GREY, GREY)
     statsLine:SetJustifyH("LEFT")
 
-    ns.CraftingTab.Create(frame, -57, headerY)
-    ns.DisenchantingTab.Create(frame, -57, headerY)
+    ns.CraftingTab.Create(frame, BAR_Y + 1, headerY)
+    ns.DisenchantingTab.Create(frame, BAR_Y + 1, headerY)
     CreateOptions(headerY)
     CreateTabs()
 
@@ -1552,7 +1749,7 @@ local function CreateWindow()
     frame:SetScript("OnHide", function()
         categoryMenu:Hide()
         -- The window always opens on the list, or on the item open at the auction house.
-        detail = nil
+        detail, viewedAt = nil, nil
         ns.CraftingTab.Reset()
         ns.DisenchantingTab.Reset()
         tab = "ledger"
@@ -1566,7 +1763,7 @@ ns.ui = {
     WIDTH = WIDTH, ROW_HEIGHT = ROW_HEIGHT, ICON_SIZE = ICON_SIZE, DASH = DASH, CRAFT_DAYS = CRAFT_DAYS,
     Settings = Settings, NextSorting = NextSorting, CurrentPeriod = CurrentPeriod,
     OnCraftingItem = OnCraftingItem, OpenIngredient = OpenIngredient,
-    PeriodStart = PeriodStart, PeriodLabel = PeriodLabel,
+    PeriodRange = PeriodRange, PeriodLabel = PeriodLabel,
     SourceEntries = SourceEntries, MatchesFilter = MatchesFilter, NewGroup = NewGroup, AddToGroup = AddToGroup,
     SellThrough = SellThrough, CraftWindows = CraftWindows,
     Icon = Icon, SignedMoney = SignedMoney, CountText = CountText, CostText = CostText, MakesText = MakesText, StatsText = StatsText,

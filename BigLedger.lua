@@ -55,7 +55,8 @@ local function Debug(...)
 end
 ns.Debug = Debug
 
-local function Money(copper)
+-- Every coin.
+local function ExactMoney(copper)
     if not copper then return "?" end
     copper = floor(copper + 0.5)
     if GetMoneyString then
@@ -63,6 +64,17 @@ local function Money(copper)
         if ok and s then return s end
     end
     return format("%dg %02ds %02dc", floor(copper / 10000), floor(copper / 100) % 100, copper % 100)
+end
+ns.ExactMoney = ExactMoney
+
+-- Rounded to silver from 10g and to gold from 1000g; parts that are 0 aren't shown.
+local function Money(copper)
+    if copper and copper >= 10000000 then
+        copper = floor(copper / 10000 + 0.5) * 10000
+    elseif copper and copper >= 100000 then
+        copper = floor(copper / 100 + 0.5) * 100
+    end
+    return ExactMoney(copper)
 end
 ns.Money = Money
 

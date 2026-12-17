@@ -43,7 +43,8 @@ local open  -- name of the item on the item page, or nil for the list
 local function Grey(text) return "|cffa0a0a0" .. text .. "|r" end
 
 local function Items()
-    return ns.Disenchants(ui.PeriodStart(ui.CurrentPeriod()), ui.Settings().allChars)
+    local since, till = ui.PeriodRange(ui.CurrentPeriod())
+    return ns.Disenchants(since, till, ui.Settings().allChars)
 end
 
 -- The disenchants as entries, for the category menu.

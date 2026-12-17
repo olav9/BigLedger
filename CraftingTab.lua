@@ -62,11 +62,11 @@ end
 -- Data
 -------------------------------------------------------------------------------
 
--- [itemID] = group of that item's entries since then, for the items in wanted.
-local function ItemGroups(since, wanted)
+-- [itemID] = group of that item's entries from since up to till (nil: now), for the items in wanted.
+local function ItemGroups(since, till, wanted)
     local groups = {}
     for _, e in ipairs(ui.SourceEntries(ui.Settings().allChars)) do
-        if (e.time or 0) >= since and not e.junk then
+        if ns.InRange(e.time, since, till) and not e.junk then
             local id = e.itemID or ns.ItemIDFromLink(e.link) or ns.ItemIDForName(ns.EntryName(e))
             if id and wanted[id] then
                 groups[id] = groups[id] or ui.NewGroup(ns.EntryName(e) or "?", ns.EntryName(e) or "?")
@@ -101,11 +101,11 @@ local function Numbers(itemID, g, craft, made)
     return n
 end
 
--- The craftable items as entries, for the filters.
+-- The craftable items as entries, for the filters. Without a time, so they're in any period.
 function CraftingTab.Items()
     local items = {}
     for itemID in pairs(ns.CraftedItems()) do
-        items[#items + 1] = { itemID = itemID, time = time() }
+        items[#items + 1] = { itemID = itemID }
     end
     return items
 end
@@ -116,17 +116,17 @@ local function IsActive(g, made)
     return made ~= nil or (g ~= nil and g.sold + g.listed + g.cancelled + g.expired > 0)
 end
 
-local function BuildList(since)
-    local ever = ns.CraftTotals(0, ui.Settings().allChars)
+local function BuildList(since, till)
+    local ever = ns.CraftTotals(0, nil, ui.Settings().allChars)
     local craftedOnly = ui.Settings().craftedOnly
     local crafted = ns.CraftedItems()
-    local groups = ItemGroups(since, crafted)
-    local prices = ns.PurchasePrices(since)
-    local made = ns.CraftTotals(since, ui.Settings().allChars)
+    local groups = ItemGroups(since, till, crafted)
+    local prices = ns.PurchasePrices(since, till)
+    local made = ns.CraftTotals(since, till, ui.Settings().allChars)
     local result = {}
     for itemID in pairs(crafted) do
         local craft = (not craftedOnly or (ever[itemID] and IsActive(groups[itemID], made[itemID])))
-            and ui.MatchesFilter({ itemID = itemID }) and ns.CraftCost(itemID, since, prices)
+            and ui.MatchesFilter({ itemID = itemID }) and ns.CraftCost(itemID, since, till, prices)
         if craft then
             local name, link = NameAndLink(itemID)
             local n = Numbers(itemID, groups[itemID] or ui.NewGroup(name, name), craft, made[itemID])
@@ -228,7 +228,7 @@ end
 
 local function RefreshList()
     local s = Sort()
-    local items = BuildList(ui.PeriodStart(ui.CurrentPeriod()))
+    local items = BuildList(ui.PeriodRange(ui.CurrentPeriod()))
     SortList(items, s.craftSort, s.craftDesc)
     for _, h in ipairs(headerButtons) do
         local arrow = h.sort == s.craftSort and (s.craftDesc and " |cffffd100v|r" or " |cffffd100^|r") or ""
@@ -307,6 +307,7 @@ end
 local function PriceSource(part)
     if not part.unit then return "|cffa0a0a0no price|r" end
     return "|cffa0a0a0" .. (part.crafted and "crafted" or part.vendor and "vendor" or part.older and "older price"
+        or part.later and "later price"
         or part.market and ns.PriceSourceName()
         or "bought") .. "|r"
 end
@@ -317,21 +318,22 @@ end
 
 local function RefreshRecipe()
     local period = ui.CurrentPeriod()
-    local since, since30 = ui.PeriodStart(period), time() - ui.CRAFT_DAYS * 86400
-    local craft = ns.CraftCost(open, since)
+    local since, till = ui.PeriodRange(period)
+    local since30 = time() - ui.CRAFT_DAYS * 86400
+    local craft = ns.CraftCost(open, since, till)
     if not craft then  -- the recipe is gone
         open = nil
         ns.RefreshWindow()
         return
     end
-    local craft30 = ns.CraftCost(open, since30, nil, craft.recipeID)
+    local craft30 = ns.CraftCost(open, since30, nil, nil, craft.recipeID)
     local name, link = NameAndLink(open)
     local wanted = { [open] = true }
     local allChars = ui.Settings().allChars
-    local now = Numbers(open, ItemGroups(since, wanted)[open] or ui.NewGroup(name, name), craft,
-        ns.CraftTotals(since, allChars)[open])
-    local last = Numbers(open, ItemGroups(since30, wanted)[open] or ui.NewGroup(name, name), craft30,
-        ns.CraftTotals(since30, allChars)[open])
+    local now = Numbers(open, ItemGroups(since, till, wanted)[open] or ui.NewGroup(name, name), craft,
+        ns.CraftTotals(since, till, allChars)[open])
+    local last = Numbers(open, ItemGroups(since30, nil, wanted)[open] or ui.NewGroup(name, name), craft30,
+        ns.CraftTotals(since30, nil, allChars)[open])
 
     recipePage.icon:SetTexture(ui.Icon({ itemID = open }))
     recipePage.title:SetText(link or name)

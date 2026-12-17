@@ -1,5 +1,5 @@
 -- Tracks what the player crafts, and estimates crafting cost from what the ingredients were bought for.
--- Loaded after BigLedger.lua; provides ns.CraftCost(itemID, since) and ns.CraftTotals(since, allChars).
+-- Loaded after BigLedger.lua; provides ns.CraftCost and ns.CraftTotals.
 --
 -- Known recipes are saved account-wide (BigLedgerDB.recipes) when a profession window is open:
 -- [recipeID] = { item = outputItemID, min, max, reagents = { { id, count }, ... } }.
@@ -86,25 +86,38 @@ end
 -- Cost
 -------------------------------------------------------------------------------
 
--- [itemID] = { unit = price per unit, vendor or older = true }: the average of purchases since then by every
--- character on the same auction house, else a vendor's current price, else the latest older purchase.
-local function PurchasePrices(since)
-    local recent, older, prices = {}, {}, {}
+-- Whether the time is from since up to till (nil: no end).
+function ns.InRange(at, since, till)
+    at = at or 0
+    return at >= since and (not till or at < till)
+end
+
+-- [itemID] = { unit = price per unit, vendor, older or later = true }: the average of purchases in that time by every
+-- character on the same auction house, else a vendor's current price, else the latest older purchase, else the
+-- first later one.
+local function PurchasePrices(since, till)
+    local recent, older, later, prices = {}, {}, {}, {}
     for _, char in pairs(ns.EconomyCharacters()) do
         for _, e in ipairs(char.entries or {}) do
             local count = e.count or 1
             if e.kind == "purchase" and e.price and count > 0 then
                 local id = e.itemID or ns.ItemIDFromLink(e.link)
-                if id and (e.time or 0) >= since then
+                if id and ns.InRange(e.time, since, till) then
                     local r = recent[id] or { price = 0, count = 0 }
                     r.price, r.count = r.price + e.price, r.count + count
                     recent[id] = r
-                elseif id and (not older[id] or e.time > older[id].time) then
-                    older[id] = { time = e.time or 0, unit = e.price / count }
+                elseif id then
+                    local at = e.time or 0
+                    if at >= since then
+                        if not later[id] or at < later[id].time then later[id] = { time = at, unit = e.price / count } end
+                    elseif not older[id] or at > older[id].time then
+                        older[id] = { time = at, unit = e.price / count }
+                    end
                 end
             end
         end
     end
+    for id, l in pairs(later) do prices[id] = { unit = l.unit, later = true } end
     for id, o in pairs(older) do prices[id] = { unit = o.unit, older = true } end
     for id, unit in pairs(BigLedgerDB.vendorPrices or {}) do prices[id] = { unit = unit, vendor = true } end
     for id, r in pairs(recent) do prices[id] = { unit = r.price / r.count } end
@@ -205,7 +218,8 @@ local function CostOf(itemID, prices, visiting, only, scanned)
                 local part = { itemID = reagent.id, count = reagent.count }
                 local price = scanned and ScannedPrice(reagent.id) or prices[reagent.id]
                 if price then
-                    part.unit, part.older, part.vendor, part.market = price.unit, price.older, price.vendor, price.market
+                    part.unit, part.older, part.later = price.unit, price.older, price.later
+                    part.vendor, part.market = price.vendor, price.market
                     result.market = result.market or part.market
                 else
                     -- Never bought: what it costs to craft, if that's known.
@@ -239,16 +253,16 @@ local function CostOf(itemID, prices, visiting, only, scanned)
     return best
 end
 
--- What crafting one of the item costs at the prices paid since that time, or nil without a known recipe: { unit = copper each,
+-- What crafting one of the item costs at the prices paid from since up to till (nil: now), or nil without a known recipe: { unit = copper each,
 -- total = copper per craft, min, max = items per craft by the recipe, yield = items per craft used for unit,
 -- measured = the number of tracked crafts behind yield (nil: from the recipe), unknown = ingredients without a price,
--- parts = { { itemID, count, unit, older, vendor, crafted, market }, ... }, recipeID,
+-- parts = { { itemID, count, unit, older, later, vendor, crafted, market }, ... }, recipeID,
 -- market = whether an ingredient's price is from the price source }.
--- prices: from ns.PurchasePrices(since), to reuse them for many items. only: the recipe to use.
+-- prices: from ns.PurchasePrices(since, till), to reuse them for many items. only: the recipe to use.
 -- paid: use the prices paid, also when the crafting tab is set to scanned prices.
-function ns.CraftCost(itemID, since, prices, only, paid)
+function ns.CraftCost(itemID, since, till, prices, only, paid)
     if not (itemID and BigLedgerDB and BigLedgerDB.recipes and next(BigLedgerDB.recipes)) then return end
-    return CostOf(itemID, prices or PurchasePrices(since), {}, only, not paid and ns.UseScannedCosts())
+    return CostOf(itemID, prices or PurchasePrices(since, till), {}, only, not paid and ns.UseScannedCosts())
 end
 
 -- [itemID] = true for every item a known recipe makes.
@@ -324,12 +338,12 @@ local function AddCraftResult(data)
     if ns.RefreshWindow then ns.RefreshWindow() end
 end
 
--- [itemID] = { crafts, made, last = time of the latest craft } since then, for this character or all on the same auction house.
-function ns.CraftTotals(since, allChars)
+-- [itemID] = { crafts, made, last = time of the latest craft } from since up to till (nil: now), for this character or all on the same auction house.
+function ns.CraftTotals(since, till, allChars)
     local totals = {}
     for _, char in pairs(allChars and ns.EconomyCharacters() or { ns.char }) do
         for _, c in ipairs(char.crafts or {}) do
-            if c.time >= since then
+            if ns.InRange(c.time, since, till) then
                 local t = totals[c.itemID] or { crafts = 0, made = 0, last = 0 }
                 t.crafts, t.made = t.crafts + c.crafts, t.made + c.made
                 t.last = max(t.last, c.last or c.time)

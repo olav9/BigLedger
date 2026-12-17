@@ -1,5 +1,13 @@
 # BigLedger changelog
 
+## v0.9.0-beta4
+
+- Step to earlier days, weeks and months with the arrows, on every tab. In the History view they move the highlighted row.
+- New type filter on the Ledger tab: bought, sold, listed, cancelled, expired or disenchanted.
+- Tidier top bar. "Use scanned prices" is now called "Use estimates".
+- Amounts from 10g no longer show copper, and from 1000g no longer silver. Hover a transaction for the exact amount.
+- Fixed vendor sales being counted many times over after selling more than 12 items.
+
 ## v0.9.0-beta3
 
 - Fixed sales, purchases and returned auctions being recorded more than once when collecting mail.

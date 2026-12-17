@@ -1,5 +1,5 @@
 -- Disenchants: records each destroyed item with the materials it gave, and works out what both are worth.
--- Loaded after Crafting.lua; provides ns.Disenchants(since, allChars) and ns.MaterialsText(materials).
+-- Loaded after Crafting.lua; provides ns.Disenchants(since, till, allChars) and ns.MaterialsText(materials).
 --
 -- Saved as entries of kind "disenchant" with materials = { { itemID, count }, ... }. How the client reports one
 -- (confirmed in game): the Disenchant cast starts, it succeeds, and a loot window opens whose source is the
@@ -136,16 +136,16 @@ local function VendorValue(item)
     return sellPrice and sellPrice > 0 and sellPrice or nil
 end
 
--- The disenchanted items since then that pass the window's filters, one per name:
+-- The disenchanted items from since up to till (nil: now) that pass the window's filters, one per name:
 -- { name, item (for sorting), itemID, link, count, recent, paid (each), costSource, cost, worth, profit, unpriced, materials }.
 -- paid: the average purchase price, else the crafting cost if BigLedger saw it being crafted, else what a vendor
 -- would have paid for it (costSource "vendor value"), else nil, and then cost is 0. materials = { { itemID, count, unit, source, market }, ... }, the most valuable first; unit is what
 -- one is worth: the average sale after the cut, else the price source's (market), else what one costs to buy.
 -- unpriced counts the materials without any of those; with one, there's no profit.
-function ns.Disenchants(since, allChars)
+function ns.Disenchants(since, till, allChars)
     local bought, sold = Averages()
     local prices = ns.PurchasePrices(0)
-    local crafted = ns.CraftTotals(0, true)
+    local crafted = ns.CraftTotals(0, nil, true)
     local function Price(m)
         local s, market = sold[m.itemID], ns.MarketPrice(m.itemID)
         if s then
@@ -159,7 +159,7 @@ function ns.Disenchants(since, allChars)
 
     local items, byName = {}, {}
     for _, e in ipairs(ns.ui.SourceEntries(allChars)) do
-        if e.kind == "disenchant" and (e.time or 0) >= since and ns.ui.MatchesFilter(e) then
+        if e.kind == "disenchant" and ns.InRange(e.time, since, till) and ns.ui.MatchesFilter(e) then
             local name = ns.EntryName(e) or "?"
             local n = byName[name]
             if not n then
@@ -187,7 +187,7 @@ function ns.Disenchants(since, allChars)
         if b then
             n.paid, n.costSource = b.copper / b.count, "bought"
         elseif crafted[n.itemID] then
-            local craft = ns.CraftCost(n.itemID, 0, prices, nil, true)
+            local craft = ns.CraftCost(n.itemID, 0, nil, prices, nil, true)
             if craft and craft.unknown == 0 then n.paid, n.costSource = craft.unit, "crafted" end
         end
         if not n.paid then
