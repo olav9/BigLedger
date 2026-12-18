@@ -9,6 +9,7 @@ See what you really earn from the auction house, vendors, crafting and disenchan
 - **Buying and selling:** at the auction house, at vendors and in trades with other players, with auction house cuts and lost deposits counted
 - **Crafting:** what each item costs to make, what it sells for and your margin
 - **Disenchanting:** what you destroyed and what the materials are worth
+- **Player trades:** what you gave and received in each trade, with its estimated value, including enchants and gold
 - **History:** your profit by day, week or month
 - **All your characters:** view one, or everyone who shares the same auction house
 
