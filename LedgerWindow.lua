@@ -24,8 +24,8 @@ local PERIODS = {
     { key = "all", text = "All", long = "All time" },
 }
 
-local CRAFT_TITLE_ROOM = 175  -- for an item's name on its page, beside the crafting cost and the event filter
-local CRAFT_DAYS = 30  -- the crafting cost is shown for the period and for this many days
+local CRAFT_TITLE_ROOM = 135  -- for an item's name on its page, beside the crafting cost and the event filter
+local CRAFT_DAYS = ns.CRAFT_DAYS  -- the crafting cost is shown for the period and for this many days
 
 -- Items: one row per item, in the selected period. History: one row per day, week or month, as the period
 -- buttons say, over all time.
@@ -72,8 +72,8 @@ local Refresh, ShowItem  -- defined below; the row and button handlers call them
 
 -- The transactions screen: detail is the clicked row's { key, name, link, itemID, junk, mixed }, or nil
 -- for the list. An item opened from the auction house or the crafting tab has auction (its item key)
--- instead of depending on the view. From the auction house it also has period, which applies on both tabs
--- instead of the saved one until a period button is clicked. from: the item whose recipe it was opened
+-- instead of depending on the view. It may have period (e.g. "all" from an entry of a History row), which
+-- applies on both tabs instead of the saved one until a period button is clicked. from: the item whose recipe it was opened
 -- from as an ingredient, and backTab: the tab it was opened from, for Back.
 local detail, detailBar, detailScroll, detailContent, detailTotals
 local detailHeaders, detailRows = {}, {}
@@ -428,7 +428,7 @@ local function CategoryOptions(entries, since, till)
     end
     local function byText(a, b) return a.text < b.text end
     table.sort(classes, byText)
-    local options = { { text = "All categories", all = true } }
+    local options = { { text = "All item categories", all = true } }
     for _, c in ipairs(classes) do
         options[#options + 1] = { class = c.class, text = c.text }
         if #c.subs > 1 then
@@ -945,7 +945,7 @@ local function UpdateButtons()
     scannedCheck:SetChecked(source and s.scannedCosts and true or false)
     scannedCheck:SetEnabled(source)
     scannedCheck.label:SetFontObject(source and "GameFontHighlight" or "GameFontDisable")
-    categoryButton.label:SetText(category and ("Filter: " .. category.text) or "Filter")
+    categoryButton.label:SetText(category and ("Filter: " .. category.text) or "All item categories")
     categoryButton.clear:SetShown(category ~= nil)
     kindButton.label:SetText(KindFilterText())
     local amountText = OtherAmountText()
@@ -1090,13 +1090,11 @@ Refresh = function()
     for _, part in ipairs(viewButtons) do part:SetShown(ledger) end
     kindButton:SetShown(ledger)
     for _, part in ipairs(filterParts) do part:SetShown(filters) end
-    -- At the left of the filters' row, or in the one above when an item's bar takes its place.
-    allCharsCheck:ClearAllPoints()
-    if filters then
-        allCharsCheck:SetPoint("TOPLEFT", 12, BAR_Y + 1)
-    else
-        allCharsCheck:SetPoint("LEFT", periodNav, "RIGHT", 12, 0)
-    end
+    -- The arrows follow the last period button shown: the History view has no All.
+    local history = InHistoryView()
+    local lastPeriod = periodButtons[history and #periodButtons - 1 or #periodButtons]
+    periodNav:ClearAllPoints()
+    periodNav:SetPoint("LEFT", lastPeriod, "RIGHT", 14, 0)
     for _, part in ipairs(listParts) do part:SetShown(ledger and not detail) end
     for _, part in ipairs(detailParts) do part:SetShown(ledger and detail ~= nil) end
     craftedCheck:SetShown(crafting and filters)
@@ -1225,10 +1223,9 @@ local function CreateToggleButtons(list, buttons, settingKey, anchor, anchorPoin
 end
 
 -- The arrows around the name of the shown day, week or month.
-local function CreatePeriodNav(x, y)
+local function CreatePeriodNav()  -- Refresh places it
     periodNav = CreateFrame("Frame", nil, frame)
     periodNav:SetSize(154, 22)
-    periodNav:SetPoint("TOPLEFT", x, y)
     local function Arrow(text, point, step)
         local b = CreateFrame("Button", nil, periodNav, "UIPanelButtonTemplate")
         b:SetSize(22, 22)
@@ -1436,10 +1433,10 @@ local function CreateTotals(columns, parent)
     return row
 end
 
-local function CreateFilters(y)
+local function CreateFilters(x, y)
     local search = CreateFrame("EditBox", "BigLedgerSearchBox", frame, "SearchBoxTemplate")
     search:SetSize(220, 22)
-    search:SetPoint("TOPLEFT", 12 + 24 + 2 + allCharsCheck.label:GetStringWidth() + 20, y)
+    search:SetPoint("TOPLEFT", x, y)
     search:SetAutoFocus(false)
     search:HookScript("OnTextChanged", function(self)
         local text = strtrim(self:GetText() or ""):lower()
@@ -1448,7 +1445,7 @@ local function CreateFilters(y)
         FilterChanged()
     end)
 
-    -- A flat grey button: "Filter", or "Filter: <category>" with an x that clears it.
+    -- A flat grey button: "All item categories", or "Filter: <category>" with an x that clears it.
     categoryButton = CreateMenuButton(MENU_WIDTH, 24, ShowCategoryMenu)
     categoryButton:SetPoint("LEFT", search, "RIGHT", 10, 0)
 
@@ -1506,10 +1503,10 @@ end
 
 -- The transactions screen: a bar with Back and the item (in place of the filters), its own headers,
 -- list and totals row. The list keeps its scroll position while this is open.
-local function CreateDetail(barY, headerY)
+local function CreateDetail(barX, barY, headerY)
     detailBar = CreateFrame("Frame", nil, frame)
-    detailBar:SetPoint("TOPLEFT", 12, barY)
-    detailBar:SetSize(WIDTH - 24, 24)
+    detailBar:SetPoint("TOPLEFT", barX, barY)
+    detailBar:SetSize(WIDTH - 12 - barX, 24)
     local back = CreateFrame("Button", nil, detailBar, "UIPanelButtonTemplate")
     back:SetSize(72, 22)
     back:SetPoint("LEFT")
@@ -1529,13 +1526,13 @@ local function CreateDetail(barY, headerY)
 
     -- Crafting cost and margin at the right end; hovering lists the ingredients.
     local craftBox = CreateFrame("Frame", nil, detailBar)
-    craftBox:SetSize(425, 26)
+    craftBox:SetSize(340, 26)
     craftBox:SetPoint("RIGHT", -(KIND_WIDTH + 12), 0)  -- beside the event filter
     craftBox:EnableMouse(true)
     craftBox.lines = {}
     for i = 1, 2 do
         local line = {}
-        for _, cell in ipairs({ { "margin", 0, 130 }, { "cost", -135, 185 }, { "label", -325, 100 } }) do
+        for _, cell in ipairs({ { "margin", 0, 95 }, { "cost", -100, 150 }, { "label", -255, 85 } }) do
             local fs = craftBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             fs:SetPoint("RIGHT", cell[2], i == 1 and 7 or -7)
             fs:SetWidth(cell[3])
@@ -1770,11 +1767,14 @@ local function CreateWindow()
     tinsert(UISpecialFrames, "BigLedgerFrame")  -- Escape closes it
 
     CreateToggleButtons(PERIODS, periodButtons, "period", frame, "TOPLEFT", PORTRAIT_WIDTH, TOP_Y)
-    CreatePeriodNav(PORTRAIT_WIDTH + ToggleWidth(#PERIODS) + 14, TOP_Y)
+    CreatePeriodNav()
     CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", WIDTH - 14 - ToggleWidth(#VIEWS), TOP_Y)
 
     allCharsCheck = CreateCheck(frame, "All characters", function(on) Settings().allChars = on end)
     commonParts[#commonParts + 1] = allCharsCheck
+    -- At the left of the second row on every screen; the search or an item's bar starts after it.
+    allCharsCheck:SetPoint("TOPLEFT", 12, BAR_Y + 1)
+    local barX = 12 + 24 + 2 + allCharsCheck.label:GetStringWidth() + 20
     -- On the crafting tab, also on a recipe page. Greyed out without a price source.
     scannedCheck = CreateCheck(frame, "Use estimates", function(on) Settings().scannedCosts = on end)
     scannedCheck:SetPoint("TOPRIGHT", -(scannedCheck.label:GetStringWidth() + 18), TOP_Y + 1)
@@ -1784,7 +1784,7 @@ local function CreateWindow()
         ns.CraftingTab.ScrollToTop()
     end)
 
-    CreateFilters(BAR_Y)
+    CreateFilters(barX, BAR_Y)
     craftedCheck:SetPoint("TOPLEFT", scannedCheck, "TOPLEFT", 0, BAR_Y - TOP_Y)
 
     -- Column headers; clicking one sorts by it, clicking again reverses.
@@ -1819,7 +1819,7 @@ local function CreateWindow()
     totals = CreateTotals(COLUMNS)
     listParts[#listParts + 1] = scroll
     listParts[#listParts + 1] = totals
-    CreateDetail(BAR_Y + 1, headerY)
+    CreateDetail(barX, BAR_Y + 1, headerY)
 
     -- Fees and sell-through for the period.
     statsLine = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1827,13 +1827,13 @@ local function CreateWindow()
     statsLine:SetTextColor(GREY, GREY, GREY)
     statsLine:SetJustifyH("LEFT")
 
-    ns.CraftingTab.Create(frame, BAR_Y + 1, headerY)
-    ns.DisenchantingTab.Create(frame, BAR_Y + 1, headerY)
+    ns.CraftingTab.Create(frame, barX, BAR_Y + 1, headerY)
+    ns.DisenchantingTab.Create(frame, barX, BAR_Y + 1, headerY)
     CreateOptions(headerY)
     CreateTabs()
 
     frame:SetScript("OnShow", function()
-        if auctionItem and Settings().followAuction then ShowItem(auctionItem, "all") end
+        if auctionItem and Settings().followAuction then ShowItem(auctionItem) end
         Refresh()
     end)
     frame:SetScript("OnHide", function()
@@ -1887,7 +1887,7 @@ local function OnAuctionItem(itemKey)
         -- Already there: keep its period and scroll position.
         if not (detail and detail.auction and detail.key == id) then
             GameTooltip:Hide()
-            ShowItem(itemKey, "all")
+            ShowItem(itemKey, detail and detail.period)  -- keeps the shown period
         end
         Refresh()
     elseif Settings().popupAuction then

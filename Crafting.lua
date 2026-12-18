@@ -10,7 +10,7 @@ local ADDON, ns = ...
 local CRAFT_GRACE = 5     -- seconds after a craft in which a reported item is its result
 local AUCTION_CUT = 0.05
 local MERGE_WINDOW = 300  -- seconds: crafts of a recipe this close together share a record
-local MIN_CRAFTS = 10     -- tracked crafts needed before the measured yield replaces the recipe's
+ns.CRAFT_DAYS = 30        -- crafting costs are also shown for this many days, and estimates use their yield
 local LEARN_DELAY = 0.5   -- seconds: merges the burst of updates when a profession opens
 
 local learned = {}        -- [recipeID] = true once saved this session
@@ -187,32 +187,47 @@ local function ScannedPrice(itemID)
     return market and { unit = market, market = true } or nil
 end
 
-local yields  -- [recipeID] = { crafts, made } over every tracked craft, or nil when it has to be rebuilt
+-- ["since:till"] = { [recipeID] = { crafts, made } } over the tracked crafts of that time, or nil when they
+-- have to be rebuilt
+local yields
 
--- Items per craft as measured, so bonus items (like the cooking talent's) count: the yield and the number of
--- crafts behind it, or nil with too few. Records that miss items are left out.
-local function MeasuredYield(recipeID)
-    if not yields then
-        yields = {}
+local yieldKeys = 0  -- times cached: "the last 30 days" starts later every second, so the cache is emptied now and then
+
+-- The crafts and items made of each recipe from since up to till (nil: now). Records that miss items are left out.
+local function YieldsIn(since, till)
+    yields = yields or {}
+    local key = since .. ":" .. tostring(till)
+    if not yields[key] then
+        yieldKeys = yieldKeys + 1
+        if yieldKeys > 50 then yields, yieldKeys = {}, 1 end
+        local list = {}
         for _, char in pairs(ns.EconomyCharacters()) do
             for _, c in ipairs(char.crafts or {}) do
                 local known = BigLedgerDB.recipes[c.recipeID]
-                if known and c.made >= c.crafts * known.min then
-                    local y = yields[c.recipeID] or { crafts = 0, made = 0 }
+                if known and c.made >= c.crafts * known.min and ns.InRange(c.time, since, till) then
+                    local y = list[c.recipeID] or { crafts = 0, made = 0 }
                     y.crafts, y.made = y.crafts + c.crafts, y.made + c.made
-                    yields[c.recipeID] = y
+                    list[c.recipeID] = y
                 end
             end
         end
+        yields[key] = list
     end
-    local y = yields[recipeID]
-    if y and y.crafts >= MIN_CRAFTS then return y.made / y.crafts, y.crafts end
+    return yields[key]
+end
+
+-- Items per craft as measured, so bonus items (like the cooking talent's) count: the yield and the number of
+-- crafts behind it, or nil without any. Only the recipe's own crafts count: those of the time asked for if there
+-- were any, else all of them.
+local function MeasuredYield(recipeID, since, till)
+    local y = since and since > 0 and YieldsIn(since, till)[recipeID] or YieldsIn(0)[recipeID]
+    if y then return y.made / y.crafts, y.crafts end
 end
 
 -- The cheapest recipe for the item, preferring one whose ingredients all have a price.
 -- visiting holds the items being worked out, so recipes that make each other don't loop.
 -- only: a recipe ID, to use that one. scanned: take the price source's prices before those paid.
-local function CostOf(itemID, prices, visiting, only, scanned)
+local function CostOf(itemID, prices, visiting, only, scanned, since, till)
     if visiting[itemID] then return end
     visiting[itemID] = true
     local best
@@ -228,7 +243,7 @@ local function CostOf(itemID, prices, visiting, only, scanned)
                     result.market = result.market or part.market
                 else
                     -- Never bought: what it costs to craft, if that's known.
-                    local made = CostOf(reagent.id, prices, visiting, nil, scanned)
+                    local made = CostOf(reagent.id, prices, visiting, nil, scanned, since, till)
                     if made and made.unknown == 0 then
                         part.unit, part.crafted = made.unit, true
                         result.market = result.market or made.market
@@ -245,7 +260,13 @@ local function CostOf(itemID, prices, visiting, only, scanned)
                 end
                 result.parts[#result.parts + 1] = part
             end
-            local measured, crafts = MeasuredYield(recipeID)
+            -- Estimates are today's prices, so they go with the yield of the last CRAFT_DAYS, whatever the period.
+            local measured, crafts
+            if scanned then
+                measured, crafts = MeasuredYield(recipeID, time() - ns.CRAFT_DAYS * 86400)
+            else
+                measured, crafts = MeasuredYield(recipeID, since, till)
+            end
             result.yield, result.measured = measured or (recipe.min + recipe.max) / 2, crafts
             result.unit = result.total / result.yield
             if not best or result.unknown < best.unknown
@@ -260,14 +281,14 @@ end
 
 -- What crafting one of the item costs at the prices paid from since up to till (nil: now), or nil without a known recipe: { unit = copper each,
 -- total = copper per craft, min, max = items per craft by the recipe, yield = items per craft used for unit,
--- measured = the number of tracked crafts behind yield (nil: from the recipe), unknown = ingredients without a price,
+-- measured = the number of tracked crafts behind yield (nil: from the recipe; those of the time if there were any), unknown = ingredients without a price,
 -- parts = { { itemID, count, unit, older, later, vendor, crafted, market }, ... }, recipeID,
 -- market = whether an ingredient's price is from the price source }.
 -- prices: from ns.PurchasePrices(since, till), to reuse them for many items. only: the recipe to use.
 -- paid: use the prices paid, also when the crafting tab is set to scanned prices.
 function ns.CraftCost(itemID, since, till, prices, only, paid)
     if not (itemID and BigLedgerDB and BigLedgerDB.recipes and next(BigLedgerDB.recipes)) then return end
-    return CostOf(itemID, prices or PurchasePrices(since, till), {}, only, not paid and ns.UseScannedCosts())
+    return CostOf(itemID, prices or PurchasePrices(since, till), {}, only, not paid and ns.UseScannedCosts(), since, till)
 end
 
 -- [itemID] = true for every item a known recipe makes.

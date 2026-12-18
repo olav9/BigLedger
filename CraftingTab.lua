@@ -363,9 +363,8 @@ local function RefreshRecipe()
     AddRow(nil)
     local function Cost(copper, c) return (c.market and APPROX or "") .. ui.CostText(copper, c) end
     AddSummary("One craft", Cost(craft.total, craft), Cost(craft30.total, craft30))
-    if craft.max > 1 or craft.measured then
-        local makes = ui.MakesText(craft)
-        AddSummary("Yield", makes, makes)
+    if craft.max > 1 or craft.measured or craft30.measured then
+        AddSummary("Yield", ui.MakesText(craft), ui.MakesText(craft30))
         AddSummary("Unit cost", Cost(craft.unit, craft), Cost(craft30.unit, craft30))
     end
     -- The auction price that only pays back the unit cost.
@@ -438,11 +437,11 @@ local function CreateList(headerY)
     list.totals = ui.CreateTotals(TOTAL_COLUMNS, list)
 end
 
-local function CreateRecipePage(barY, headerY)
+local function CreateRecipePage(barX, barY, headerY)
     recipePage = CreatePage(page)
     local bar = CreateFrame("Frame", nil, recipePage)
-    bar:SetPoint("TOPLEFT", 12, barY)
-    bar:SetSize(ui.WIDTH - 24, 24)
+    bar:SetPoint("TOPLEFT", barX, barY)
+    bar:SetSize(ui.WIDTH - 12 - barX, 24)
 
     local back = CreateFrame("Button", nil, bar, "UIPanelButtonTemplate")
     back:SetSize(72, 22)
@@ -476,10 +475,10 @@ local function CreateRecipePage(barY, headerY)
     recipePage.scroll, recipePage.content = ui.CreateScrollList(headerY, recipePage)
 end
 
-function CraftingTab.Create(frame, barY, headerY)
+function CraftingTab.Create(frame, barX, barY, headerY)
     page = CreatePage(frame)
     CreateList(headerY)
-    CreateRecipePage(barY, headerY)
+    CreateRecipePage(barX, barY, headerY)
     page:Hide()
 end
 

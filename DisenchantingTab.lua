@@ -280,11 +280,11 @@ local function CreateList(headerY)
     list.totals = ui.CreateTotals(TOTAL_COLUMNS, list)
 end
 
-local function CreateItemPage(barY, headerY)
+local function CreateItemPage(barX, barY, headerY)
     itemPage = CreatePage(page)
     local bar = CreateFrame("Frame", nil, itemPage)
-    bar:SetPoint("TOPLEFT", 12, barY)
-    bar:SetSize(ui.WIDTH - 24, 24)
+    bar:SetPoint("TOPLEFT", barX, barY)
+    bar:SetSize(ui.WIDTH - 12 - barX, 24)
     local back = CreateFrame("Button", nil, bar, "UIPanelButtonTemplate")
     back:SetSize(72, 22)
     back:SetPoint("LEFT")
@@ -302,10 +302,10 @@ local function CreateItemPage(barY, headerY)
     itemPage.scroll, itemPage.content = ui.CreateScrollList(headerY, itemPage)
 end
 
-function Tab.Create(frame, barY, headerY)
+function Tab.Create(frame, barX, barY, headerY)
     page = CreatePage(frame)
     CreateList(headerY)
-    CreateItemPage(barY, headerY)
+    CreateItemPage(barX, barY, headerY)
     page:Hide()
 end
 

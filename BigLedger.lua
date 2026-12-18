@@ -67,11 +67,11 @@ local function ExactMoney(copper)
 end
 ns.ExactMoney = ExactMoney
 
--- Rounded to silver from 10g and to gold from 1000g; parts that are 0 aren't shown.
+-- Rounded to silver from 1g and to gold from 1000g; parts that are 0 aren't shown.
 local function Money(copper)
     if copper and copper >= 10000000 then
         copper = floor(copper / 10000 + 0.5) * 10000
-    elseif copper and copper >= 100000 then
+    elseif copper and copper >= 10000 then
         copper = floor(copper / 100 + 0.5) * 100
     end
     return ExactMoney(copper)
