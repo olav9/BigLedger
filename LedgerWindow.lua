@@ -31,7 +31,7 @@ local CRAFT_DAYS = ns.CRAFT_DAYS  -- the crafting cost is shown for the period a
 -- buttons say, over all time.
 local VIEWS = {
     { key = "item", text = "Items" },
-    { key = "day", text = "History" },
+    { key = "day", text = "Events" },
 }
 
 -- Columns: x offset inside the row, width, justification, sort key. icon: the text leaves room for one.
@@ -554,7 +554,8 @@ end
 -------------------------------------------------------------------------------
 
 local function SignedMoney(copper)
-    if copper < 0 then return "|cffff6060-|r" .. ns.Money(-copper) end
+    -- A loss is red throughout: the minus and the amount (the coin icons keep their colours).
+    if copper < 0 then return "|cffff6060-" .. ns.Money(-copper) .. "|r" end
     return ns.Money(copper)
 end
 
