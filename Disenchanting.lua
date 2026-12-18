@@ -118,9 +118,10 @@ local function Averages()
         for _, e in ipairs(char.entries or {}) do
             local count = e.count or 1
             if e.price and count > 0 then
-                if e.kind == "purchase" then
+                local kind = ns.MoneyKind(e)
+                if kind == "purchase" then
                     Add(bought, ns.EntryName(e), e.price, count)
-                elseif e.kind == "sale" and e.source ~= "vendor" then
+                elseif kind == "sale" and e.source ~= "vendor" then
                     Add(sold, e.itemID or ns.ItemIDForName(ns.EntryName(e)), e.price - (e.cut or 0), count)
                 end
             end

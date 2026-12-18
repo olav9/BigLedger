@@ -128,6 +128,7 @@ ns.ItemIDForName = ItemIDForName
 
 -- Gives the entry an item ID if one can be found, and learns its name from it.
 local function ResolveEntryItem(e)
+    if e.noItem then return end  -- gold or an enchant traded
     local id = e.itemID or ItemIDFromLink(e.link)
     local name = EntryName(e)
     if id then LearnItem(name, id) else id = ItemIDForName(name) end
@@ -147,7 +148,7 @@ local function BackfillItems()
     wipe(unresolved)
     for _, e in ipairs(ns.char.entries) do
         if not e.itemID then ResolveEntryItem(e) end
-        if not e.itemID and EntryName(e) then unresolved[EntryName(e)] = true end
+        if not e.itemID and not e.noItem and EntryName(e) then unresolved[EntryName(e)] = true end
     end
 end
 
@@ -258,6 +259,17 @@ local function AddEntry(entry, when)
     return entry
 end
 ns.AddEntry = AddEntry
+
+-- What the entry counts as for money: "sale", "purchase", or nil. A traded item is one if money went the other
+-- way (it then has a price).
+function ns.MoneyKind(e)
+    if e.kind == "sale" or e.kind == "purchase" then return e.kind end
+    if e.kind == "trade" and e.price then
+        -- A "Gold" event is money itself: given (out) is spent, received is earned.
+        if e.goldOnly then return e.out and "purchase" or "sale" end
+        return e.out and "sale" or "purchase"
+    end
+end
 
 function ns.RemoveEntry(entry)
     local entries = ns.char.entries
@@ -690,6 +702,7 @@ local KIND_TEXT = {
     expired = "|cffa0a0a0expired|r",
     cancelled = "|cffa0a0a0cancelled|r",
     disenchant = "|cffc080ffdisenchanted|r",
+    trade = "|cffffd040traded|r",
 }
 
 local function ListEntries(n)
@@ -701,8 +714,9 @@ local function ListEntries(n)
     local earned, spent, lost = 0, 0, 0
     for _, e in ipairs(entries) do
         -- Price minus cut: the mail's money also returns the listing deposit, which isn't profit.
-        if e.kind == "sale" then earned = earned + (e.price and (e.price - (e.cut or 0)) or e.net or 0)
-        elseif e.kind == "purchase" then spent = spent + (e.price or 0)
+        local kind = ns.MoneyKind(e)
+        if kind == "sale" then earned = earned + (e.price and (e.price - (e.cut or 0)) or e.net or 0)
+        elseif kind == "purchase" then spent = spent + (e.price or 0)
         elseif e.kind == "expired" or e.kind == "cancelled" then lost = lost + (e.deposit or 0) end
     end
     for i = max(1, #entries - n + 1), #entries do
@@ -719,6 +733,8 @@ local function ListEntries(n)
             text = "for " .. Money(e.price) .. (e.deposit and (", deposit " .. Money(e.deposit)) or "")
         elseif e.kind == "disenchant" then
             text = "into " .. ns.MaterialsText(e.materials)
+        elseif e.kind == "trade" then
+            text = (e.out and "to " or "from ") .. SafeString(e.player) .. (e.price and (" for " .. Money(e.price)) or "")
         else
             text = e.deposit and ("deposit lost " .. Money(e.deposit)) or ""
         end

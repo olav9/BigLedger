@@ -6,7 +6,7 @@ See what you really earn from the auction house, vendors, crafting and disenchan
 
 **BigLedger keeps the books on your gold.** It records what you buy and sell, and shows what you made or lost on every item.
 
-- **Trades:** auction house and vendor purchases and sales, with auction house cuts and lost deposits counted
+- **Buying and selling:** at the auction house, at vendors and in trades with other players, with auction house cuts and lost deposits counted
 - **Crafting:** what each item costs to make, what it sells for and your margin
 - **Disenchanting:** what you destroyed and what the materials are worth
 - **History:** your profit by day, week or month

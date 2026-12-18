@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: BigLedger
-## Notes: Tracks what you buy and sell at the auction house and vendors.
+## Notes: Tracks what you buy and sell at the auction house, at vendors and in trades.
 ## Author: olav9
 ## IconTexture: Interface\AddOns\BigLedger\Images\ledger_icon
 ## Version: @project-version@
@@ -10,9 +10,11 @@
 
 BigLedger.lua
 Vendor.lua
+Trade.lua
 Crafting.lua
 Disenchanting.lua
 LedgerWindow.lua
 CraftingTab.lua
 DisenchantingTab.lua
+TradesTab.lua
 MinimapButton.lua

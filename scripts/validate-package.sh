@@ -24,6 +24,8 @@ printf '%s\n' \
     BigLedger/Images/ledger_icon_small.tga \
     BigLedger/LICENSE \
     BigLedger/LedgerWindow.lua \
+    BigLedger/Trade.lua \
+    BigLedger/TradesTab.lua \
     BigLedger/MinimapButton.lua \
     BigLedger/Vendor.lua | LC_ALL=C sort > "$expected"
 

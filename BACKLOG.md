@@ -12,7 +12,7 @@ Follow every item's count across bags and bank, and record why it dropped or ros
 | Crafted with (reagents) | a recipe cast with the profession window open; the reagents' counts drop |
 | Crafted (outputs) | the same craft; the product's count rises |
 | Mailed | `SendMail` hook: attachments and recipient |
-| Traded | `TRADE_SHOW` … `TRADE_ACCEPT_UPDATE`/trade closed: items given and received, with the other player |
+| Traded | already tracked (`Trade.lua`) |
 | Deleted | `DeleteCursorItem` hook / `DELETE_ITEM_CONFIRM` |
 | Bought from or sold to a vendor | already tracked (`Vendor.lua`) |
 | Listed on the auction house | already tracked (listings) |

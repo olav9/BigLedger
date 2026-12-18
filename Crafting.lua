@@ -100,7 +100,7 @@ local function PurchasePrices(since, till)
     for _, char in pairs(ns.EconomyCharacters()) do
         for _, e in ipairs(char.entries or {}) do
             local count = e.count or 1
-            if e.kind == "purchase" and e.price and count > 0 then
+            if ns.MoneyKind(e) == "purchase" and e.price and count > 0 then
                 local id = e.itemID or ns.ItemIDFromLink(e.link)
                 if id and ns.InRange(e.time, since, till) then
                     local r = recent[id] or { price = 0, count = 0 }

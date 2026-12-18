@@ -97,7 +97,7 @@ local function Numbers(itemID, g, craft, made)
         if n.sales then n.profit = n.sales - n.cost * g.ahSold end
         if n.cost > 0 then n.percent = n.margin / n.cost * 100 end
     end
-    n.rate = ui.SellThrough(g.ahSold, g.cancelled, g.expired)
+    n.rate = ui.SellThrough(g.listedSold, g.cancelled, g.expired)
     return n
 end
 

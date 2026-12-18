@@ -14,6 +14,14 @@ local ICON_SIZE = 18
 local PORTRAIT_WIDTH = 64  -- the top bar starts to the right of the portrait
 local QUESTION_MARK = 134400
 local JUNK_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
+local ENCHANT_ICON = "Interface\\Icons\\Trade_Engraving"  -- an enchant traded
+local GOLD_ICON = "Interface\\Icons\\INV_Misc_Coin_02"     -- gold traded with nothing back
+
+-- Rows that aren't items: enchants and gold from trades. Their saved icon field (from an early version, with
+-- broken paths) is ignored.
+local function EntryIcon(e)
+    return e.enchanted and ENCHANT_ICON or e.goldOnly and GOLD_ICON or nil
+end
 local TOOLTIP_MAX = 15
 local DASH = "|cff606060-|r"
 
@@ -62,6 +70,7 @@ local KIND_TEXT = {
     expired = "|cffa0a0a0Expired|r",
     cancelled = "|cffa0a0a0Cancelled|r",
     disenchant = "|cffc080ffDisenchanted|r",
+    trade = "|cffffd040Traded|r",
 }
 
 local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck, craftedCheck, scannedCheck
@@ -85,6 +94,7 @@ local TABS = {
     { key = "ledger", text = "Ledger" },
     { key = "crafting", text = "Crafting" },  -- CraftingTab.lua
     { key = "disenchanting", text = "Disenchanting" },  -- DisenchantingTab.lua
+    { key = "trades", text = "Trades" },  -- TradesTab.lua
     { key = "options", text = "Options" },
 }
 local tab = "ledger"
@@ -109,6 +119,7 @@ local KIND_OPTIONS = {
     { kind = "cancelled", text = "Cancelled" },
     { kind = "expired", text = "Expired" },
     { kind = "disenchant", text = "Disenchanted" },
+    { kind = "trade", text = "Traded" },
     { header = true, text = "Source" },
     { source = "ah", text = "Auction house", short = "AH" },
     { source = "vendor", text = "Vendor", short = "Vendor" },
@@ -123,11 +134,11 @@ local OTHER_KINDS = {
     disenchant = { text = "" },
 }
 
--- Auction house entries have the source "ah" or "mail". A disenchant has neither source, so it only shows
--- with both ticked.
+-- Auction house entries have the source "ah" or "mail". A disenchant or a trade has neither source, so it only
+-- shows with both ticked.
 local function IsHidden(e)
     if hiddenKinds[e.kind] then return true end
-    if e.kind == "disenchant" then return next(hiddenSources) ~= nil end
+    if e.kind == "disenchant" or e.kind == "trade" then return next(hiddenSources) ~= nil end
     return hiddenSources[e.source == "vendor" and "vendor" or "ah"] or false
 end
 
@@ -339,26 +350,29 @@ local function NewGroup(key, name)
     return {
         key = key, name = name, sortName = name:lower(), lastTrade = 0, entries = {},
         bought = 0, spent = 0, sold = 0, earned = 0, ahSold = 0, ahEarned = 0, gross = 0, cut = 0, lost = 0,
-        listed = 0, cancelled = 0, expired = 0,
+        listedSold = 0, listed = 0, cancelled = 0, expired = 0,
     }
 end
 
 local function AddToGroup(g, e)
     -- Posting, cancelling or expiring is no trade: it doesn't move an item up the list.
-    if e.kind == "purchase" or e.kind == "sale" then g.lastTrade = max(g.lastTrade, e.time or 0) end
+    local kind = ns.MoneyKind(e)
+    if kind or e.kind == "trade" then g.lastTrade = max(g.lastTrade, e.time or 0) end
     g.entries[#g.entries + 1] = e
     local count = e.count or 1
-    if e.kind == "purchase" then
+    if kind == "purchase" then
         g.bought = g.bought + count
         g.spent = g.spent + (e.price or 0)
-    elseif e.kind == "sale" then
+    elseif kind == "sale" then
         g.sold = g.sold + count
         g.earned = g.earned + SaleProceeds(e)
-        -- Vendor sales stay out of the average sale price and sell-through.
+        -- Vendor sales stay out of the average sale price and sell-through. Sales to players count in the
+        -- average (ahSold is every sale to a player), but not in sell-through, since they weren't listed.
         if e.source ~= "vendor" then
             g.ahSold = g.ahSold + count
             g.ahEarned = g.ahEarned + SaleProceeds(e)
             g.gross = g.gross + (e.price or 0)
+            if e.source ~= "trade" then g.listedSold = g.listedSold + count end
         end
         g.cut = g.cut + (e.cut or 0)
     elseif e.kind == "listing" then
@@ -397,7 +411,10 @@ local function MatchesFilter(e)
             return false
         end
     end
-    if category then
+    if category and category.special then
+        if category.special == "enchant" then return e.enchanted ~= nil end
+        return e.goldOnly == true
+    elseif category then
         local info = ItemClass(e)
         if not info or info.class ~= category.class then return false end
         if category.subclass and info.subclass ~= category.subclass then return false end
@@ -409,8 +426,12 @@ end
 -- then its subclasses if it has several.
 local function CategoryOptions(entries, since, till)
     local classes, byID = {}, {}
+    local enchants, gold = false, false
     for _, e in ipairs(entries) do
-        local info = (not e.time or ns.InRange(e.time, since, till)) and ItemClass(e)
+        local shown = not e.time or ns.InRange(e.time, since, till)
+        enchants = enchants or (shown and e.enchanted ~= nil)
+        gold = gold or (shown and e.goldOnly == true)
+        local info = shown and ItemClass(e)
         if info then
             local c = byID[info.class]
             if not c then
@@ -436,6 +457,9 @@ local function CategoryOptions(entries, since, till)
             for _, sub in ipairs(c.subs) do options[#options + 1] = sub end
         end
     end
+    -- Traded enchants and gold have no item class of their own.
+    if enchants then options[#options + 1] = { special = "enchant", text = "Enchants" } end
+    if gold then options[#options + 1] = { special = "gold", text = "Gold" } end
     return options
 end
 
@@ -467,6 +491,7 @@ local function BuildGroups(since, till, view, allChars)
                 g = NewGroup(key, name)
                 if view == "day" then g.sortName, g.start = key, start end
                 g.junk = e.junk
+                g.icon = EntryIcon(e)
                 g.mixed = view == "day" or e.junk  -- holds several items
                 byKey[key] = g
                 groups[#groups + 1] = g
@@ -576,6 +601,7 @@ end
 
 local function Icon(g)
     if g.junk then return JUNK_ICON end
+    if g.icon then return g.icon end  -- gold or an enchant traded
     if g.itemID and C_Item and C_Item.GetItemIconByID then
         local ok, icon = pcall(C_Item.GetItemIconByID, g.itemID)
         if ok and icon then return icon end
@@ -584,7 +610,7 @@ local function Icon(g)
 end
 
 local function EntryAmount(e)
-    if e.kind == "sale" then return SaleProceeds(e) end
+    if ns.MoneyKind(e) == "sale" then return SaleProceeds(e) end
     if e.kind == "expired" or e.kind == "cancelled" then return e.deposit and -e.deposit end
     return e.price
 end
@@ -594,9 +620,17 @@ local function OwnerName(e)
     return key and key:match("^[^-]+")
 end
 
--- The item, for rows that mix items, marked when it was a vendor.
+-- " vendor", or " to Name"/" from Name" for a trade, in grey, for entries that weren't at the auction house.
+local function SourceTag(e)
+    if e.kind == "trade" then
+        return " |cffa0a0a0" .. (e.out and "to " or "from ") .. (e.player or "?") .. "|r"
+    end
+    return e.source == "vendor" and " |cffa0a0a0vendor|r" or ""
+end
+
+-- The item, for rows that mix items, marked when it was a vendor or a trade.
 local function ItemText(e)
-    return (e.link or ns.EntryName(e) or "?") .. (e.source == "vendor" and "  |cffa0a0a0vendor|r" or "")
+    return (e.link or ns.EntryName(e) or "?") .. (SourceTag(e) ~= "" and (" " .. SourceTag(e)) or "")
 end
 
 local GREY = 0.65
@@ -668,10 +702,10 @@ local function AddGroupStats(g)
     end
     if g.cut > 0 then AddStat("Auction house cut", ns.Money(g.cut)) end
     if g.lost > 0 then AddStat("Deposits lost", ns.Money(g.lost)) end
-    local rate = ShowsAuctionEnds() and SellThrough(g.ahSold, g.cancelled, g.expired)
+    local rate = ShowsAuctionEnds() and SellThrough(g.listedSold, g.cancelled, g.expired)
     if rate then
         AddStat("Sell-through", format("%d%%  |cffa0a0a0(%d sold, %d cancelled, %d expired)|r",
-            rate, g.ahSold, g.cancelled, g.expired))
+            rate, g.listedSold, g.cancelled, g.expired))
     end
     if g.listed > 0 then AddStat("Listed", tostring(g.listed)) end
     if GameTooltip:NumLines() > before then GameTooltip:AddLine(" ") end
@@ -688,7 +722,7 @@ local function ShowRowTooltip(row)
     for i = n, max(1, n - TOOLTIP_MAX + 1), -1 do
         local e = g.entries[i]
         local when = date(timeOnly and "%H:%M" or "%m-%d %H:%M", e.time)
-        local what = g.mixed and (" " .. ItemText(e)) or (e.source == "vendor" and " |cffa0a0a0vendor|r" or "")
+        local what = g.mixed and (" " .. ItemText(e)) or SourceTag(e)
         local owner = OwnerName(e)
         local left = format("%s  %s%s%s%s", when, KIND_TEXT[e.kind] or e.kind, what,
             (e.count and e.count > 1) and (" x" .. e.count) or "",
@@ -757,7 +791,7 @@ end
 
 local function OpenDetail(g)
     detail = { key = g.key, name = g.name, link = g.link, itemID = g.itemID, junk = g.junk, mixed = g.mixed,
-        period = g.period }
+        period = g.period, icon = g.icon }
     if g.start then ViewPeriod(Grouping(), g.start) end  -- a History row
     GameTooltip:Hide()
     detailScroll:SetVerticalScroll(0)
@@ -812,8 +846,9 @@ end
 
 -- What the entry added to the profit (negative: took from it), or nil for a listing or an unknown deposit.
 local function ProfitAmount(e)
-    if e.kind == "sale" then return SaleProceeds(e) end
-    if e.kind == "purchase" then return e.price and -e.price end
+    local kind = ns.MoneyKind(e)
+    if kind == "sale" then return SaleProceeds(e) end
+    if kind == "purchase" then return e.price and -e.price end
     if e.kind == "expired" or e.kind == "cancelled" then return e.deposit and -e.deposit end
 end
 
@@ -846,7 +881,19 @@ local function ShowEntryTooltip(row)
     if e.kind == "disenchant" then AddStat("Materials", ns.MaterialsText(e.materials)) end
     if e.net then AddStat("Received in the mail", ns.ExactMoney(e.net)) end
     if e.source == "vendor" then AddStat("Vendor", e.vendor or "?") end
-    if PlayerName(e) then AddStat(e.kind == "purchase" and "Seller" or "Buyer", PlayerName(e)) end
+    if e.source == "trade" then
+        AddStat("Traded with", PlayerName(e) or "?")
+        AddStat("Direction", e.out and "you gave it" or "you received it")
+        if e.enchanted then AddStat("Enchanted", e.enchanted) end
+        if e.gold then
+            AddStat("Gold", ns.ExactMoney(e.gold))
+            AddStat("Items, estimated", ns.ExactMoney(e.price - e.gold))
+        end
+        if e.split then AddStat("Split", "the trade's share for this item") end
+        if not e.price then AddStat("Price", "none: nothing of known value the other way") end
+    elseif PlayerName(e) then
+        AddStat(e.kind == "purchase" and "Seller" or "Buyer", PlayerName(e))
+    end
     if OwnerName(e) then AddStat("Character", OwnerName(e)) end
     GameTooltip:Show()
 end
@@ -858,7 +905,7 @@ local function OpenEntryItem(e)
         OpenDetail({ key = "junk:", name = "Junk", junk = true, mixed = true, period = "all" })
     else
         local name = ns.EntryName(e) or "?"
-        OpenDetail({ key = name, name = name, link = e.link, itemID = e.itemID, period = "all" })
+        OpenDetail({ key = name, name = name, link = e.link, itemID = e.itemID, period = "all", icon = EntryIcon(e) })
     end
 end
 
@@ -889,6 +936,9 @@ local function FillDetailRow(row, e, timeOnly, mixed)
         what = ItemText(e)
     elseif e.source == "vendor" then
         what = (e.vendor or "") .. " |cffa0a0a0(vendor)|r"
+    elseif e.source == "trade" then
+        what = (e.out and "To " or "From ") .. (PlayerName(e) or "?")
+            .. (e.enchanted and ("  |cffa0a0a0on " .. e.enchanted .. "|r") or "")
     elseif e.kind == "disenchant" then
         what = ns.MaterialsText(e.materials)
     end
@@ -971,7 +1021,7 @@ local function StatsText(g, averages)
     end
     parts[#parts + 1] = "Auction house cut " .. ns.Money(g.cut)
     parts[#parts + 1] = "Deposits lost " .. ns.Money(g.lost)
-    local rate = ShowsAuctionEnds() and SellThrough(g.ahSold, g.cancelled, g.expired)
+    local rate = ShowsAuctionEnds() and SellThrough(g.listedSold, g.cancelled, g.expired)
     if rate then parts[#parts + 1] = format("Sell-through %d%%", rate) end
     return table.concat(parts, "    ")
 end
@@ -1084,9 +1134,9 @@ Refresh = function()
     local since, till = PeriodRange(CurrentPeriod())
     local byDay = s.view == "day"
     local ledger, crafting, options = tab == "ledger", tab == "crafting", tab == "options"
-    local disenchanting = tab == "disenchanting"
+    local disenchanting, trading = tab == "disenchanting", tab == "trades"
     local filters = (ledger and not detail) or (crafting and not ns.CraftingTab.InRecipe())
-        or (disenchanting and not ns.DisenchantingTab.InItem())
+        or (disenchanting and not ns.DisenchantingTab.InItem()) or (trading and not ns.TradesTab.InTrade())
     for _, part in ipairs(commonParts) do part:SetShown(not options) end
     for _, part in ipairs(viewButtons) do part:SetShown(ledger) end
     kindButton:SetShown(ledger)
@@ -1102,6 +1152,7 @@ Refresh = function()
     scannedCheck:SetShown(crafting)
     ns.CraftingTab.SetShown(crafting)
     ns.DisenchantingTab.SetShown(disenchanting)
+    ns.TradesTab.SetShown(trading)
     optionsPage:SetShown(options)
     for i, t in ipairs(TABS) do
         if t.key == tab then PanelTemplates_SetTab(frame, i) end
@@ -1114,8 +1165,8 @@ Refresh = function()
         return
     end
     UpdateButtons()
-    if crafting or disenchanting then
-        local empty, stats = (crafting and ns.CraftingTab or ns.DisenchantingTab).Refresh()
+    if crafting or disenchanting or trading then
+        local empty, stats = (crafting and ns.CraftingTab or disenchanting and ns.DisenchantingTab or ns.TradesTab).Refresh()
         emptyText:SetText(empty or "")
         emptyText:SetShown(empty ~= nil)
         statsLine:SetText(stats or "")
@@ -1148,7 +1199,7 @@ Refresh = function()
 
     local sum = NewGroup("total", "Total")
     for i, g in ipairs(groups) do
-        for _, field in ipairs({ "bought", "spent", "sold", "earned", "ahSold", "cut", "lost", "cancelled", "expired" }) do
+        for _, field in ipairs({ "bought", "spent", "sold", "earned", "ahSold", "listedSold", "cut", "lost", "cancelled", "expired" }) do
             sum[field] = sum[field] + g[field]
         end
         if g.otherCount then
@@ -1262,6 +1313,7 @@ local function FilterChanged()
     scroll:SetVerticalScroll(0)
     ns.CraftingTab.ScrollToTop()
     ns.DisenchantingTab.ScrollToTop()
+    ns.TradesTab.ScrollToTop()
     detailScroll:SetVerticalScroll(0)
     Refresh()
 end
@@ -1364,12 +1416,14 @@ end
 local function ShowCategoryMenu()
     local s = Settings()
     local entries = tab == "crafting" and ns.CraftingTab.Items()
-        or tab == "disenchanting" and ns.DisenchantingTab.Items() or SourceEntries(s.allChars)
+        or tab == "disenchanting" and ns.DisenchantingTab.Items()
+        or tab == "trades" and ns.TradesTab.Items() or SourceEntries(s.allChars)
     local since, till = PeriodRange(InHistoryView() and "all" or CurrentPeriod())
     local options = CategoryOptions(entries, since, till)
     ShowMenu(categoryButton, MENU_WIDTH, options, function(option)
         if not category then return option.all end
         return option.class == category.class and option.subclass == category.subclass
+            and option.special == category.special
     end, function(option) category = not option.all and option or nil end)
 end
 
@@ -1830,6 +1884,7 @@ local function CreateWindow()
 
     ns.CraftingTab.Create(frame, barX, BAR_Y + 1, headerY)
     ns.DisenchantingTab.Create(frame, barX, BAR_Y + 1, headerY)
+    ns.TradesTab.Create(frame, barX, BAR_Y + 1, headerY)
     CreateOptions(headerY)
     CreateTabs()
 
@@ -1843,19 +1898,21 @@ local function CreateWindow()
         detail, viewedAt = nil, nil
         ns.CraftingTab.Reset()
         ns.DisenchantingTab.Reset()
+        ns.TradesTab.Reset()
         tab = "ledger"
         openedByAuction = false
     end)
     frame:Hide()
 end
 
--- Shared with CraftingTab.lua and DisenchantingTab.lua.
+-- Shared with CraftingTab.lua, DisenchantingTab.lua and TradesTab.lua.
 ns.ui = {
     WIDTH = WIDTH, ROW_HEIGHT = ROW_HEIGHT, ICON_SIZE = ICON_SIZE, DASH = DASH, CRAFT_DAYS = CRAFT_DAYS,
     Settings = Settings, NextSorting = NextSorting, CurrentPeriod = CurrentPeriod,
     OnCraftingItem = OnCraftingItem, OpenIngredient = OpenIngredient,
     PeriodRange = PeriodRange, PeriodLabel = PeriodLabel,
-    SourceEntries = SourceEntries, MatchesFilter = MatchesFilter, NewGroup = NewGroup, AddToGroup = AddToGroup,
+    SourceEntries = SourceEntries, MatchesFilter = MatchesFilter,
+    SearchText = function() return searchText end, HasCategory = function() return category ~= nil end, NewGroup = NewGroup, AddToGroup = AddToGroup,
     SellThrough = SellThrough, CraftWindows = CraftWindows,
     Icon = Icon, SignedMoney = SignedMoney, CountText = CountText, CostText = CostText, MakesText = MakesText, StatsText = StatsText,
     ShowCraftTooltip = ShowCraftTooltip, LinkInChat = LinkInChat,
