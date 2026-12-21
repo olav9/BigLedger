@@ -1,5 +1,15 @@
 # BigLedger changelog
 
+## v1.0.0-beta2
+
+- Character menu: pick any mix of your characters, with class colours and race icons. "All characters" ticks them all, or goes back to just this one.
+- Repairs are tracked, as Repaired events on the Ledger tab.
+- Vendor sales count in the crafting numbers: average sale, margin, net sales and gross profit.
+- Crafting tab: filter by profession.
+- Disenchanting: the item page shows what went in and what came out side by side, and lists every time you disenchanted that item.
+- Trade details and disenchanting item pages no longer have a totals row at the bottom.
+- Fixed vendor sales going missing when the buyback list is full of identical stacks.
+
 ## v1.0.0-beta1
 
 - Trades with other players are tracked: items, gold and enchants, each way.
