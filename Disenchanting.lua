@@ -1,5 +1,5 @@
 -- Disenchants: records each destroyed item with the materials it gave, and works out what both are worth.
--- Loaded after Crafting.lua; provides ns.Disenchants(since, till, allChars) and ns.MaterialsText(materials).
+-- Loaded after Crafting.lua; provides ns.Disenchants(since, till) (for the characters shown) and ns.MaterialsText(materials).
 --
 -- Saved as entries of kind "disenchant" with materials = { { itemID, count }, ... }. How the client reports one
 -- (confirmed in game): the Disenchant cast starts, it succeeds, and a loot window opens whose source is the
@@ -143,7 +143,7 @@ end
 -- would have paid for it (costSource "vendor value"), else nil, and then cost is 0. materials = { { itemID, count, unit, source, market }, ... }, the most valuable first; unit is what
 -- one is worth: the average sale after the cut, else the price source's (market), else what one costs to buy.
 -- unpriced counts the materials without any of those; with one, there's no profit.
-function ns.Disenchants(since, till, allChars)
+function ns.Disenchants(since, till)
     local bought, sold = Averages()
     local prices = ns.PurchasePrices(0)
     local crafted = ns.CraftTotals(0, nil, true)
@@ -159,7 +159,7 @@ function ns.Disenchants(since, till, allChars)
     end
 
     local items, byName = {}, {}
-    for _, e in ipairs(ns.ui.SourceEntries(allChars)) do
+    for _, e in ipairs(ns.ui.SourceEntries()) do
         if e.kind == "disenchant" and ns.InRange(e.time, since, till) and ns.ui.MatchesFilter(e) then
             local name = ns.EntryName(e) or "?"
             local n = byName[name]

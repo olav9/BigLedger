@@ -2,7 +2,7 @@
 -- Loaded after BigLedger.lua; provides ns.CraftCost and ns.CraftTotals.
 --
 -- Known recipes are saved account-wide (BigLedgerDB.recipes) when a profession window is open:
--- [recipeID] = { item = outputItemID, min, max, reagents = { { id, count }, ... } }.
+-- [recipeID] = { item = outputItemID, min, max, reagents = { { id, count }, ... }, profession = name, skillLine = its ID }.
 -- The cost isn't part of Profit: the ingredients already count there as purchases.
 
 local ADDON, ns = ...
@@ -19,6 +19,37 @@ local learnPending = false
 -------------------------------------------------------------------------------
 -- Learning recipes
 -------------------------------------------------------------------------------
+
+local noProfession = {}   -- [recipeID] = true when the game didn't tell, until recipes are learned again
+
+-- A profession's name and ID, without the expansion ("Tailoring", not "Classic Tailoring"), or nil.
+local function BaseProfession(info)
+    if type(info) ~= "table" then return end
+    local name, id = info.parentProfessionName, info.parentProfessionID
+    if not name or name == "" then name, id = info.professionName, info.professionID end
+    if name and name ~= "" then return name, id end
+end
+
+-- Saves the recipe's profession in it. windowOpen: it's in the profession window, so that one will do.
+local function SetProfession(recipeID, recipe, windowOpen)
+    local name, id
+    if C_TradeSkillUI and C_TradeSkillUI.GetProfessionInfoByRecipeID then
+        local ok, info = pcall(C_TradeSkillUI.GetProfessionInfoByRecipeID, recipeID)
+        if ok then name, id = BaseProfession(info) end
+    end
+    if not name and windowOpen and C_TradeSkillUI.GetBaseProfessionInfo then
+        local ok, info = pcall(C_TradeSkillUI.GetBaseProfessionInfo)
+        if ok then name, id = BaseProfession(info) end
+    end
+    recipe.profession, recipe.skillLine = name, id
+    noProfession[recipeID] = not name or nil
+end
+
+-- The recipe's profession, or nil. Recipes saved before professions were ask the game for it.
+local function RecipeProfession(recipeID, recipe)
+    if not recipe.profession and not noProfession[recipeID] then SetProfession(recipeID, recipe) end
+    return recipe.profession
+end
 
 local function ReadRecipe(recipeID)
     local ok, schematic = pcall(C_TradeSkillUI.GetRecipeSchematic, recipeID, false)
@@ -62,6 +93,7 @@ local function LearnRecipes()
             if info and info.learned then
                 learned[recipeID] = true
                 local recipe = ReadRecipe(recipeID)
+                if recipe then SetProfession(recipeID, recipe, true) end
                 BigLedgerDB.recipes[recipeID] = recipe
                 if recipe then saved = saved + 1 else skipped = skipped + 1 end
             end
@@ -291,11 +323,31 @@ function ns.CraftCost(itemID, since, till, prices, only, paid)
     return CostOf(itemID, prices or PurchasePrices(since, till), {}, only, not paid and ns.UseScannedCosts(), since, till)
 end
 
--- [itemID] = true for every item a known recipe makes.
-function ns.CraftedItems()
+-- [itemID] = true for every item a known recipe makes. profession: only that one's recipes.
+function ns.CraftedItems(profession)
     local items = {}
-    for _, recipe in pairs(BigLedgerDB.recipes or {}) do items[recipe.item] = true end
+    for recipeID, recipe in pairs(BigLedgerDB.recipes or {}) do
+        if not profession or RecipeProfession(recipeID, recipe) == profession then items[recipe.item] = true end
+    end
     return items
+end
+
+-- The professions of the known recipes, by name: { { name, icon = texture or nil }, ... }.
+function ns.Professions()
+    local list, seen = {}, {}
+    for recipeID, recipe in pairs(BigLedgerDB.recipes or {}) do
+        local name = RecipeProfession(recipeID, recipe)
+        if name and not seen[name] then
+            seen[name] = true
+            local ok, icon
+            if recipe.skillLine and C_TradeSkillUI.GetTradeSkillTexture then
+                ok, icon = pcall(C_TradeSkillUI.GetTradeSkillTexture, recipe.skillLine)
+            end
+            list[#list + 1] = { name = name, icon = ok and icon or nil }
+        end
+    end
+    table.sort(list, function(a, b) return a.name < b.name end)
+    return list
 end
 
 -- Opens the profession window on the item's recipe. Returns false if no recipe for it is known at all.
@@ -364,10 +416,11 @@ local function AddCraftResult(data)
     if ns.RefreshWindow then ns.RefreshWindow() end
 end
 
--- [itemID] = { crafts, made, last = time of the latest craft } from since up to till (nil: now), for this character or all on the same auction house.
-function ns.CraftTotals(since, till, allChars)
+-- [itemID] = { crafts, made, last = time of the latest craft } from since up to till (nil: now). chars: a table of
+-- characters ([key] = data), true for all on the same auction house, or nil for this character.
+function ns.CraftTotals(since, till, chars)
     local totals = {}
-    for _, char in pairs(allChars and ns.EconomyCharacters() or { ns.char }) do
+    for _, char in pairs(type(chars) == "table" and chars or chars and ns.EconomyCharacters() or { ns.char }) do
         for _, c in ipairs(char.crafts or {}) do
             if ns.InRange(c.time, since, till) then
                 local t = totals[c.itemID] or { crafts = 0, made = 0, last = 0 }

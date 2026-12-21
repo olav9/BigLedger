@@ -45,6 +45,7 @@ local RECIPE_COLUMNS = {
 local page, list, recipePage
 local headerButtons, rows, recipeHeaders, recipeRows = {}, {}, {}, {}
 local open  -- item ID of the recipe page, or nil for the list
+local profession, professionButton  -- the filter: a profession's name, or nil for all; not saved
 
 local function Sort()
     local s = ui.Settings()
@@ -65,7 +66,7 @@ end
 -- [itemID] = group of that item's entries from since up to till (nil: now), for the items in wanted.
 local function ItemGroups(since, till, wanted)
     local groups = {}
-    for _, e in ipairs(ui.SourceEntries(ui.Settings().allChars)) do
+    for _, e in ipairs(ui.SourceEntries()) do
         if ns.InRange(e.time, since, till) and not e.junk then
             local id = e.itemID or ns.ItemIDFromLink(e.link) or ns.ItemIDForName(ns.EntryName(e))
             if id and wanted[id] then
@@ -83,9 +84,9 @@ local function Numbers(itemID, g, craft, made)
     local n = { group = g, craft = craft, sold = g.sold, crafts = made and made.crafts or 0, made = made and made.made or 0 }
     if craft.unknown == 0 then n.used = craft.total * n.crafts end  -- ingredients
     if craft.unknown == 0 then n.cost = craft.unit end
-    if g.ahSold > 0 then
-        n.sales = g.ahEarned  -- total, after the cut
-        n.sale = n.sales / g.ahSold
+    if g.sold > 0 then  -- at the auction house, to vendors and in trades
+        n.sales = g.earned  -- total, after the cut
+        n.sale = n.sales / g.sold
     end
     -- With scanned prices on, or nothing sold in this time: what the scanned price would bring.
     if not n.sale or ns.UseScannedCosts() then
@@ -94,7 +95,7 @@ local function Numbers(itemID, g, craft, made)
     end
     if n.cost and n.sale then
         n.margin = n.sale - n.cost
-        if n.sales then n.profit = n.sales - n.cost * g.ahSold end
+        if n.sales then n.profit = n.sales - n.cost * g.sold end
         if n.cost > 0 then n.percent = n.margin / n.cost * 100 end
     end
     n.rate = ui.SellThrough(g.listedSold, g.cancelled, g.expired)
@@ -104,7 +105,7 @@ end
 -- The craftable items as entries, for the filters. Without a time, so they're in any period.
 function CraftingTab.Items()
     local items = {}
-    for itemID in pairs(ns.CraftedItems()) do
+    for itemID in pairs(ns.CraftedItems(profession)) do
         items[#items + 1] = { itemID = itemID }
     end
     return items
@@ -117,12 +118,12 @@ local function IsActive(g, made)
 end
 
 local function BuildList(since, till)
-    local ever = ns.CraftTotals(0, nil, ui.Settings().allChars)
+    local ever = ns.CraftTotals(0, nil, ui.ShownCharacters())
     local craftedOnly = ui.Settings().craftedOnly
-    local crafted = ns.CraftedItems()
+    local crafted = ns.CraftedItems(profession)
     local groups = ItemGroups(since, till, crafted)
     local prices = ns.PurchasePrices(since, till)
-    local made = ns.CraftTotals(since, till, ui.Settings().allChars)
+    local made = ns.CraftTotals(since, till, ui.ShownCharacters())
     local result = {}
     for itemID in pairs(crafted) do
         local craft = (not craftedOnly or (ever[itemID] and IsActive(groups[itemID], made[itemID])))
@@ -213,9 +214,9 @@ local function UpdateTotals(items)
     for _, n in ipairs(items) do
         made = made + n.made
         used = used + (n.used or 0)
-        sales = sales + n.group.ahEarned
+        sales = sales + n.group.earned
         profit = profit + (n.profit or 0)
-        if not n.cost and (n.crafts > 0 or n.group.ahSold > 0) then missing = missing + 1 end
+        if not n.cost and (n.crafts > 0 or n.sold > 0) then missing = missing + 1 end
     end
     local function Label(text) return "|cffffd100" .. text .. "|r  " end
     local cells = list.totals.cells
@@ -228,6 +229,7 @@ end
 
 local function RefreshList()
     local s = Sort()
+    professionButton.label:SetText(profession or "All professions")
     local items = BuildList(ui.PeriodRange(ui.CurrentPeriod()))
     SortList(items, s.craftSort, s.craftDesc)
     for _, h in ipairs(headerButtons) do
@@ -262,7 +264,9 @@ local function RefreshList()
         if not next(ns.CraftedItems()) then
             empty = "No recipes yet. They're added when you open a profession window."
         else
-            empty = s.craftedOnly and "No crafted items in this period." or "Nothing matches the filter."
+            local filtered = profession or ui.HasCategory() or ui.SearchText() ~= ""
+            empty = s.craftedOnly and not filtered and "No crafted items in this period."
+                or "Nothing matches the filter."
         end
     end
     local note = UpdateTotals(items)
@@ -329,11 +333,11 @@ local function RefreshRecipe()
     local craft30 = ns.CraftCost(open, since30, nil, nil, craft.recipeID)
     local name, link = NameAndLink(open)
     local wanted = { [open] = true }
-    local allChars = ui.Settings().allChars
+    local chars = ui.ShownCharacters()
     local now = Numbers(open, ItemGroups(since, till, wanted)[open] or ui.NewGroup(name, name), craft,
-        ns.CraftTotals(since, till, allChars)[open])
+        ns.CraftTotals(since, till, chars)[open])
     local last = Numbers(open, ItemGroups(since30, nil, wanted)[open] or ui.NewGroup(name, name), craft30,
-        ns.CraftTotals(since30, nil, allChars)[open])
+        ns.CraftTotals(since30, nil, chars)[open])
 
     recipePage.icon:SetTexture(ui.Icon({ itemID = open }))
     recipePage.title:SetText(link or name)
@@ -385,7 +389,11 @@ local function RefreshRecipe()
     local function Profit(n) return n.profit and ui.SignedMoney(n.profit) or ui.DASH end
     AddSummary("Crafted", Crafted(now), Crafted(last))
     AddSummary("Ingredients used", Used(now), Used(last))
-    local function Sold(n) return n.group.ahSold > 0 and tostring(n.group.ahSold) or ui.DASH end
+    local function Sold(n)
+        if n.sold == 0 then return ui.DASH end
+        local vendor = n.sold - n.group.ahSold
+        return n.sold .. (vendor > 0 and format("  |cffa0a0a0(%d to vendors)|r", vendor) or "")
+    end
     local function Sales(n) return n.sales and ns.Money(n.sales) or ui.DASH end
     AddRow(nil)
     -- Every sale, whether or not BigLedger saw the item being crafted, at the estimated cost each.
@@ -413,8 +421,20 @@ local function CreatePage(parent)
     return f
 end
 
-local function CreateList(headerY)
+local function ShowProfessionMenu()
+    local options = { { text = "All professions" } }
+    for _, p in ipairs(ns.Professions()) do
+        options[#options + 1] = { text = p.name, name = p.name, icon = p.icon and { texture = p.icon } }
+    end
+    ui.ShowMenu(professionButton, 150, options, function(option) return option.name == profession end,
+        function(option) profession = option.name end)
+end
+
+-- categoryButton: the category filter's, which the profession filter is beside.
+local function CreateList(headerY, categoryButton)
     list = CreatePage(page)
+    professionButton = ui.CreateMenuButton(130, 6, ShowProfessionMenu, list)
+    professionButton:SetPoint("LEFT", categoryButton, "RIGHT", 10, 0)
     for _, col in ipairs(COLUMNS) do
         local h = CreateFrame("Button", nil, list)
         h:SetSize(col.width, 18)
@@ -475,9 +495,9 @@ local function CreateRecipePage(barX, barY, headerY)
     recipePage.scroll, recipePage.content = ui.CreateScrollList(headerY, recipePage)
 end
 
-function CraftingTab.Create(frame, barX, barY, headerY)
+function CraftingTab.Create(frame, barX, barY, headerY, categoryButton)
     page = CreatePage(frame)
-    CreateList(headerY)
+    CreateList(headerY, categoryButton)
     CreateRecipePage(barX, barY, headerY)
     page:Hide()
 end

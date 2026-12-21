@@ -16,11 +16,12 @@ local QUESTION_MARK = 134400
 local JUNK_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
 local ENCHANT_ICON = "Interface\\Icons\\Trade_Engraving"  -- an enchant traded
 local GOLD_ICON = "Interface\\Icons\\INV_Misc_Coin_02"     -- gold traded with nothing back
+local REPAIR_ICON = "Interface\\Icons\\Trade_BlackSmithing"
 
--- Rows that aren't items: enchants and gold from trades. Their saved icon field (from an early version, with
+-- Rows that aren't items: enchants and gold from trades, and repairs. Their saved icon field (from an early version, with
 -- broken paths) is ignored.
 local function EntryIcon(e)
-    return e.enchanted and ENCHANT_ICON or e.goldOnly and GOLD_ICON or nil
+    return e.enchanted and ENCHANT_ICON or e.goldOnly and GOLD_ICON or e.kind == "repair" and REPAIR_ICON or nil
 end
 local TOOLTIP_MAX = 15
 local DASH = "|cff606060-|r"
@@ -71,9 +72,10 @@ local KIND_TEXT = {
     cancelled = "|cffa0a0a0Cancelled|r",
     disenchant = "|cffc080ffDisenchanted|r",
     trade = "|cffffd040Traded|r",
+    repair = "|cffff8040Repaired|r",
 }
 
-local frame, scroll, content, totals, statsLine, emptyText, allCharsCheck, craftedCheck, scannedCheck
+local frame, scroll, content, totals, statsLine, emptyText, charButton, craftedCheck, scannedCheck
 local periodButtons, viewButtons, headerButtons, rows = {}, {}, {}, {}
 local periodNav   -- the arrows and name of the day, week or month shown
 local viewedAt    -- start of the earlier one picked with the arrows, or nil for the current; not saved
@@ -120,6 +122,7 @@ local KIND_OPTIONS = {
     { kind = "expired", text = "Expired" },
     { kind = "disenchant", text = "Disenchanted" },
     { kind = "trade", text = "Traded" },
+    { kind = "repair", text = "Repaired" },
     { header = true, text = "Source" },
     { source = "ah", text = "Auction house", short = "AH" },
     { source = "vendor", text = "Vendor", short = "Vendor" },
@@ -132,6 +135,7 @@ local OTHER_KINDS = {
     cancelled = { text = "Deposit lost", field = "deposit" },
     expired = { text = "Deposit lost", field = "deposit" },
     disenchant = { text = "" },
+    repair = { text = "Spent", field = "price" },
 }
 
 -- Auction house entries have the source "ah" or "mail". A disenchant or a trade has neither source, so it only
@@ -281,9 +285,85 @@ local function PeriodName(period, start)
     return date("%a %d %b", start)
 end
 
+-- The characters shown: [key] = data, from the character menu. Settings().chars is nil for this character only,
+-- "all" for every character on the same auction house (also ones added later), or a set of keys. Never empty: with
+-- none of the chosen ones on this auction house, it's this character.
+local function ShownCharacters()
+    local s = Settings()
+    if s.allChars ~= nil then  -- the old All characters checkbox
+        if s.allChars then s.chars = "all" end
+        s.allChars = nil
+    end
+    local shown, f = {}, s.chars
+    for key, char in pairs(ns.EconomyCharacters()) do
+        if f == "all" or (type(f) == "table" and f[key]) or (f == nil and char == ns.char) then shown[key] = char end
+    end
+    if not next(shown) then shown[ns.charKey] = ns.char end
+    return shown
+end
+
+local function CountKeys(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+end
+
+-- Whether other characters than this one are shown, so rows and tooltips name whose an entry is.
+local function ShowsOthers()
+    local shown = ShownCharacters()
+    return CountKeys(shown) > 1 or not shown[ns.charKey]
+end
+
+-- "Runk Ultra" in its class colour (white for a character not logged in since classes were saved).
+local function CharacterName(key, char)
+    local name = key:gsub("-", " ", 1)
+    local color = char and char.class and C_ClassColor and C_ClassColor.GetClassColor(char.class)
+    if color then return color:WrapTextInColorCode(name) end
+    local raid = char and char.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[char.class]
+    return raid and raid.colorStr and ("|c" .. raid.colorStr .. name .. "|r") or name
+end
+
+-- The race and sex icon of a character (nil before it has logged in with this version, or if the client has none).
+-- Retail's atlases are "raceicon-<race>-<sex>"; a few races are named differently from their file name.
+local RACE_ATLAS_NAMES = { scourge = { "scourge", "undead" }, undead = { "undead", "scourge" } }
+local raceIcons = {}
+local function RaceIcon(char)
+    if not (char and char.race and char.sex) then return nil end
+    local race, sex = char.race:lower(), char.sex == 3 and "female" or "male"
+    local id = race .. "-" .. sex
+    if raceIcons[id] == nil then
+        raceIcons[id] = false
+        if C_Texture and C_Texture.GetAtlasInfo then
+            for _, name in ipairs(RACE_ATLAS_NAMES[race] or { race }) do
+                local atlas = "raceicon-" .. name .. "-" .. sex
+                if C_Texture.GetAtlasInfo(atlas) then raceIcons[id] = { atlas = atlas } break end
+            end
+        end
+        local coords = not raceIcons[id] and RACE_ICON_TCOORDS
+            and RACE_ICON_TCOORDS[char.race:upper() .. "_" .. sex:upper()]
+        if coords then
+            raceIcons[id] = { texture = "Interface\Glues\CharacterCreate\UI-CharacterCreate-Races", coords = coords }
+        end
+        if not raceIcons[id] then ns.Debug("no race icon for " .. id) end
+    end
+    return raceIcons[id] or nil
+end
+
+-- The character menu's button: "All characters", one name, or "3 characters".
+local function CharacterFilterText()
+    local shown, total = ShownCharacters(), CountKeys(ns.EconomyCharacters())
+    local n = CountKeys(shown)
+    if n == total and total > 1 then return "All characters" end
+    if n == 1 then
+        local key, char = next(shown)
+        return CharacterName(key, char)
+    end
+    return n .. " characters"
+end
+
 -- Whether anything was recorded before that time.
 local function HasEarlier(start)
-    for _, char in pairs(Settings().allChars and ns.EconomyCharacters() or { ns.char }) do
+    for _, char in pairs(ShownCharacters()) do
         for _, list in ipairs({ char.entries or {}, char.crafts or {} }) do
             for _, e in ipairs(list) do
                 if e.time and e.time < start then return true end
@@ -324,13 +404,14 @@ local function StepPeriod(step)
     if InHistoryView() and not detail then ScrollToSelected() end
 end
 
--- The entries to show: this character's, or those of every character
--- on the same auction house (owners records whose they are).
-local function SourceEntries(allChars)
+-- The entries of the characters shown (the character menu; the argument is no longer used). With others than this
+-- character shown, owners records whose each entry is.
+local function SourceEntries()
     wipe(owners)
-    if not allChars then return ns.char.entries end
+    local shown = ShownCharacters()
+    if not ShowsOthers() then return ns.char.entries end
     local list = {}
-    for key, char in pairs(ns.EconomyCharacters()) do
+    for key, char in pairs(shown) do
         for _, e in ipairs(char.entries or {}) do
             list[#list + 1] = e
             owners[e] = key
@@ -361,7 +442,7 @@ local function AddToGroup(g, e)
     g.entries[#g.entries + 1] = e
     local count = e.count or 1
     if kind == "purchase" then
-        g.bought = g.bought + count
+        if e.kind ~= "repair" then g.bought = g.bought + count end  -- repairs cost money but bring no items
         g.spent = g.spent + (e.price or 0)
     elseif kind == "sale" then
         g.sold = g.sold + count
@@ -470,11 +551,11 @@ local function TimeRow(at)
     return date("%Y-%m-%d", start), PeriodName(grouping, start), start
 end
 
-local function BuildGroups(since, till, view, allChars)
+local function BuildGroups(since, till, view)
     local groups, byKey = {}, {}
     local hidden = KindFilter()
     local amountText = OtherAmountText()
-    for _, e in ipairs(SourceEntries(allChars)) do
+    for _, e in ipairs(SourceEntries()) do
         if ns.InRange(e.time, since, till) and not (hidden and hidden(e)) and MatchesFilter(e) then
             local key, name, start
             if view == "day" then
@@ -528,10 +609,10 @@ end
 
 -- One item's entries, whatever the view and filters, without those hidden(entry) is true for (optional).
 -- They match by name, or by item ID unless the item has a suffix ("of the Bear"), since its variants share one ID.
-local function ItemGroup(itemID, name, suffixed, since, till, allChars, hidden)
+local function ItemGroup(itemID, name, suffixed, since, till, hidden)
     local g = NewGroup(name or "?", name or "?")
     g.itemID = itemID
-    for _, e in ipairs(SourceEntries(allChars)) do
+    for _, e in ipairs(SourceEntries()) do
         if ns.InRange(e.time, since, till) and not (hidden and hidden(e))
             and ((name and ns.EntryName(e) == name) or (not suffixed and e.itemID == itemID)) then
             AddToGroup(g, e)
@@ -661,11 +742,11 @@ local function PeriodLabel(period)
 end
 
 -- The crafting cost of one item, "58s 58c" or "4s 36c + 1 unknown", and the margin: the average
--- auction house sale after the cut (or with scanned prices on, what the item would bring now), minus that
+-- sale after the cut, vendor sales included (or with scanned prices on, what the item would bring now), minus that
 -- cost. No margin without a sale price or with unknown prices.
 local function CraftTexts(g, craft, itemID)
     local cost = CostText(craft.unit, craft)
-    local sale = ns.UseScannedCosts() and ns.ScannedSale(itemID) or g.ahSold > 0 and g.ahEarned / g.ahSold
+    local sale = ns.UseScannedCosts() and ns.ScannedSale(itemID) or g.sold > 0 and g.earned / g.sold
     local margin = craft.unknown == 0 and sale and SignedMoney(sale - craft.unit) or nil
     return cost, margin
 end
@@ -676,7 +757,7 @@ end
 local function CraftWindows(g, itemID, period)
     if KindFilter() then  -- the margin needs the sales, also when they're filtered out
         local since, till = PeriodRange(period)
-        g = ItemGroup(itemID, g.name, true, since, till, Settings().allChars)
+        g = ItemGroup(itemID, g.name, true, since, till)
     end
     local craft = ns.CraftCost(itemID, PeriodRange(period))
     if not craft then return end
@@ -685,7 +766,7 @@ local function CraftWindows(g, itemID, period)
 
     local since = time() - CRAFT_DAYS * 86400
     craft = ns.CraftCost(itemID, since, nil, nil, craft.recipeID)
-    cost, margin = CraftTexts(ItemGroup(itemID, g.name, true, since, nil, Settings().allChars), craft, itemID)
+    cost, margin = CraftTexts(ItemGroup(itemID, g.name, true, since, nil), craft, itemID)
     windows[2] = { label = format("Last %d days", CRAFT_DAYS), craft = craft, cost = cost, margin = margin }
     return windows
 end
@@ -990,7 +1071,7 @@ local function UpdateButtons()
     for _, b in ipairs(viewButtons) do
         if b.key == view then b:LockHighlight() else b:UnlockHighlight() end
     end
-    allCharsCheck:SetChecked(s.allChars and true or false)
+    charButton.label:SetText(CharacterFilterText())
     craftedCheck:SetChecked(s.craftedOnly and true or false)
     local source = ns.PriceSource() ~= nil
     scannedCheck:SetChecked(source and s.scannedCosts and true or false)
@@ -1016,8 +1097,10 @@ local function StatsText(g, averages)
     local parts = {}
     if averages and g.bought > 0 then parts[#parts + 1] = "Average paid " .. ns.Money(g.spent / g.bought) end
     if averages and g.ahSold > 0 then
-        parts[#parts + 1] = format("Sold %d for %s", g.ahSold, ns.Money(g.gross))  -- before the cut, which follows
-        parts[#parts + 1] = "Average sale " .. ns.Money(g.gross / g.ahSold)
+        -- Before the cut, which follows. Vendor sales aren't in these, so say so when there are any.
+        local players = g.sold > g.ahSold and " to players" or ""
+        parts[#parts + 1] = format("Sold %d%s for %s", g.ahSold, players, ns.Money(g.gross))
+        parts[#parts + 1] = "Average sale" .. players .. " " .. ns.Money(g.gross / g.ahSold)
     end
     parts[#parts + 1] = "Auction house cut " .. ns.Money(g.cut)
     parts[#parts + 1] = "Deposits lost " .. ns.Money(g.lost)
@@ -1177,7 +1260,7 @@ Refresh = function()
         local name, link = AuctionItemName(key)
         detail.name, detail.link = name or detail.name, link
         local suffixed = key.itemSuffix ~= nil and key.itemSuffix ~= 0
-        RefreshDetail(ItemGroup(key.itemID, name, suffixed, since, till, s.allChars, KindFilter()), false)
+        RefreshDetail(ItemGroup(key.itemID, name, suffixed, since, till, KindFilter()), false)
         return
     end
     local selected, selectedName  -- the History view's selected row
@@ -1186,7 +1269,7 @@ Refresh = function()
         selected, selectedName = TimeRow((PeriodRange(Grouping())))
         if detail then detail.key, detail.name = selected, selectedName end  -- the arrows may have moved it
     end
-    local groups = BuildGroups(since, till, s.view, s.allChars)
+    local groups = BuildGroups(since, till, s.view)
     if detail then
         local group
         for _, g in ipairs(groups) do
@@ -1319,8 +1402,9 @@ local function FilterChanged()
 end
 
 -- The menu of the category and event filters. Its parent is a screen-wide button, so a click anywhere else closes it.
-local MENU_ROW, MENU_WIDTH = 18, 190
+local MENU_ROW, MENU_WIDTH, MENU_SEPARATOR = 18, 190, 7
 local KIND_WIDTH = 106  -- the event filter's button
+local CHAR_WIDTH = 120  -- the character menu's button
 
 -- Grey fill (0-1) with the tooltip's rounded border. The frame needs BackdropTemplate.
 local function SetRoundedBackdrop(f, grey)
@@ -1366,7 +1450,8 @@ local function MarkMenu()
     end
 end
 
--- Opens the menu under the button. options: { text, indent, header }; isSelected(option) marks the current one, and
+-- Opens the menu under the button. options: { text, indent, header, icon = { atlas | texture, coords }, separator
+-- (a line under it) }; isSelected(option) marks the current one, and
 -- pick(option) is called with the one clicked. toggles: the options have checkboxes, and clicking one leaves
 -- the menu open.
 local function ShowMenu(button, width, options, isSelected, pick, toggles)
@@ -1374,11 +1459,18 @@ local function ShowMenu(button, width, options, isSelected, pick, toggles)
     categoryMenu.pick, categoryMenu.isSelected, categoryMenu.toggles = pick, isSelected, toggles or false
     menu:ClearAllPoints()
     menu:SetPoint("TOPLEFT", button, "BOTTOMLEFT", 0, -2)
+    local y = 4
     for i, option in ipairs(options) do
         local b = buttons[i]
         if not b then
             b = CreateFrame("Button", nil, menu)
-            b:SetPoint("TOPLEFT", 4, -4 - (i - 1) * MENU_ROW)
+            b.icon = b:CreateTexture(nil, "ARTWORK")
+            b.icon:SetSize(16, 16)
+            b.line = b:CreateTexture(nil, "ARTWORK")
+            b.line:SetHeight(1)
+            b.line:SetPoint("TOPLEFT", b, "BOTTOMLEFT", 2, -MENU_SEPARATOR / 2)
+            b.line:SetPoint("TOPRIGHT", b, "BOTTOMRIGHT", -2, -MENU_SEPARATOR / 2)
+            b.line:SetColorTexture(1, 1, 1, 0.25)
             local highlight = b:CreateTexture(nil, "HIGHLIGHT")
             highlight:SetAllPoints()
             highlight:SetColorTexture(1, 1, 1, 0.15)
@@ -1399,16 +1491,34 @@ local function ShowMenu(button, width, options, isSelected, pick, toggles)
             end)
             buttons[i] = b
         end
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", 4, -y)
+        y = y + MENU_ROW + (option.separator and MENU_SEPARATOR or 0)
         b:SetSize(width - 8, MENU_ROW)
         b.option = option
         b:SetEnabled(not option.header)
+        b.line:SetShown(option.separator and true or false)
+        local left = toggles and not option.header and 24 or option.indent and 18 or 4
+        local icon = option.icon
+        b.icon:SetShown(icon and true or false)
+        if icon then
+            b.icon:ClearAllPoints()
+            b.icon:SetPoint("LEFT", left, 0)
+            if icon.atlas then
+                b.icon:SetAtlas(icon.atlas)
+            else
+                b.icon:SetTexture(icon.texture)
+                if icon.coords then b.icon:SetTexCoord(unpack(icon.coords)) else b.icon:SetTexCoord(0, 1, 0, 1) end
+            end
+            left = left + 20
+        end
         b.label:ClearAllPoints()
-        b.label:SetPoint("LEFT", toggles and not option.header and 24 or option.indent and 18 or 4, 0)
+        b.label:SetPoint("LEFT", left, 0)
         b.label:SetPoint("RIGHT", -4, 0)
         b:Show()
     end
     for i = #options + 1, #buttons do buttons[i]:Hide() end
-    menu:SetSize(width, #options * MENU_ROW + 8)
+    menu:SetSize(width, y + 4)
     MarkMenu()
     categoryMenu:Show()
 end
@@ -1417,7 +1527,7 @@ local function ShowCategoryMenu()
     local s = Settings()
     local entries = tab == "crafting" and ns.CraftingTab.Items()
         or tab == "disenchanting" and ns.DisenchantingTab.Items()
-        or tab == "trades" and ns.TradesTab.Items() or SourceEntries(s.allChars)
+        or tab == "trades" and ns.TradesTab.Items() or SourceEntries()
     local since, till = PeriodRange(InHistoryView() and "all" or CurrentPeriod())
     local options = CategoryOptions(entries, since, till)
     ShowMenu(categoryButton, MENU_WIDTH, options, function(option)
@@ -1425,6 +1535,44 @@ local function ShowCategoryMenu()
         return option.class == category.class and option.subclass == category.subclass
             and option.special == category.special
     end, function(option) category = not option.all and option or nil end)
+end
+
+local function ShowCharacterMenu()
+    local all = ns.EconomyCharacters()
+    local options = { { text = "All characters", all = true, separator = true } }
+    for key, char in pairs(all) do
+        options[#options + 1] = { key = key, text = CharacterName(key, char), sortName = key:lower(),
+            current = key == ns.charKey, icon = RaceIcon(char) }
+    end
+    -- This character first, then by name.
+    table.sort(options, function(a, b)
+        if a.all or b.all then return a.all and not b.all end
+        if a.current ~= b.current then return a.current end
+        return a.sortName < b.sortName
+    end)
+    local total = #options - 1
+    ShowMenu(charButton, 190, options, function(option)
+        local shown = ShownCharacters()
+        if option.all then return CountKeys(shown) == total end
+        return shown[option.key] ~= nil
+    end, function(option)
+        local s, shown = Settings(), ShownCharacters()
+        if option.all then  -- every character, or back to this one alone
+            if CountKeys(shown) == total then s.chars = nil else s.chars = "all" end
+            return
+        end
+        local set = {}
+        for key in pairs(shown) do set[key] = true end
+        set[option.key] = not set[option.key] or nil
+        local n = CountKeys(set)
+        if n == 0 or (n == 1 and set[ns.charKey]) then
+            s.chars = nil
+        elseif n == total then
+            s.chars = "all"
+        else
+            s.chars = set
+        end
+    end, true)
 end
 
 local function ShowKindMenu()
@@ -1448,9 +1596,9 @@ local function ShowKindMenu()
     end, true)
 end
 
--- A flat grey button that opens a menu. Its label leaves room at the right.
-local function CreateMenuButton(width, room, onClick)
-    local button = CreateFrame("Button", nil, frame, "BackdropTemplate")
+-- A flat grey button that opens a menu. Its label leaves room at the right. parent: the window by default.
+local function CreateMenuButton(width, room, onClick, parent)
+    local button = CreateFrame("Button", nil, parent or frame, "BackdropTemplate")
     button:SetSize(width, 24)
     SetRoundedBackdrop(button, 0.2)
     button:SetScript("OnEnter", function(self) self:SetBackdropColor(0.3, 0.3, 0.3, 1) end)
@@ -1825,11 +1973,11 @@ local function CreateWindow()
     CreatePeriodNav()
     CreateToggleButtons(VIEWS, viewButtons, "view", frame, "TOPLEFT", WIDTH - 14 - ToggleWidth(#VIEWS), TOP_Y)
 
-    allCharsCheck = CreateCheck(frame, "All characters", function(on) Settings().allChars = on end)
-    commonParts[#commonParts + 1] = allCharsCheck
-    -- At the left of the second row on every screen; the search or an item's bar starts after it.
-    allCharsCheck:SetPoint("TOPLEFT", 12, BAR_Y + 1)
-    local barX = 12 + 24 + 2 + allCharsCheck.label:GetStringWidth() + 20
+    -- The character menu, at the left of the second row on every screen; the search or an item's bar starts after it.
+    charButton = CreateMenuButton(CHAR_WIDTH, 6, ShowCharacterMenu)
+    commonParts[#commonParts + 1] = charButton
+    charButton:SetPoint("TOPLEFT", 12, BAR_Y + 1)
+    local barX = 12 + CHAR_WIDTH + 12
     -- On the crafting tab, also on a recipe page. Greyed out without a price source.
     scannedCheck = CreateCheck(frame, "Use estimates", function(on) Settings().scannedCosts = on end)
     scannedCheck:SetPoint("TOPRIGHT", -(scannedCheck.label:GetStringWidth() + 18), TOP_Y + 1)
@@ -1882,7 +2030,7 @@ local function CreateWindow()
     statsLine:SetTextColor(GREY, GREY, GREY)
     statsLine:SetJustifyH("LEFT")
 
-    ns.CraftingTab.Create(frame, barX, BAR_Y + 1, headerY)
+    ns.CraftingTab.Create(frame, barX, BAR_Y + 1, headerY, categoryButton)
     ns.DisenchantingTab.Create(frame, barX, BAR_Y + 1, headerY)
     ns.TradesTab.Create(frame, barX, BAR_Y + 1, headerY)
     CreateOptions(headerY)
@@ -1912,12 +2060,14 @@ ns.ui = {
     OnCraftingItem = OnCraftingItem, OpenIngredient = OpenIngredient,
     PeriodRange = PeriodRange, PeriodLabel = PeriodLabel,
     SourceEntries = SourceEntries, MatchesFilter = MatchesFilter,
+    ShownCharacters = ShownCharacters, ShowsOthers = ShowsOthers, OwnerName = OwnerName,
     SearchText = function() return searchText end, HasCategory = function() return category ~= nil end, NewGroup = NewGroup, AddToGroup = AddToGroup,
     SellThrough = SellThrough, CraftWindows = CraftWindows,
     Icon = Icon, SignedMoney = SignedMoney, CountText = CountText, CostText = CostText, MakesText = MakesText, StatsText = StatsText,
     ShowCraftTooltip = ShowCraftTooltip, LinkInChat = LinkInChat,
     CreateCells = CreateCells, CreateRowFrame = CreateRowFrame, CreateScrollList = CreateScrollList,
     CreateTotals = CreateTotals, CreateItemButton = CreateItemButton,
+    CreateMenuButton = CreateMenuButton, ShowMenu = ShowMenu,
 }
 
 function ns.ToggleWindow()

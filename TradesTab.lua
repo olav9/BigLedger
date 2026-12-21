@@ -97,14 +97,14 @@ end
 -- shown, its name (owner).
 local function Trades()
     local since, till = ui.PeriodRange(ui.CurrentPeriod())
-    local chars = ui.Settings().allChars and ns.EconomyCharacters() or { [""] = ns.char }
+    local chars, others = ui.ShownCharacters(), ui.ShowsOthers()
     local Value = ns.TradeValuer()
     local list = {}
     for key, char in pairs(chars) do
         for _, t in ipairs(char.trades or {}) do
             if ns.InRange(t.time, since, till) and Matches(t) then
                 local n = Evaluate(t, Value)
-                n.char, n.owner = char, key ~= "" and key:match("^[^-]+") or nil
+                n.char, n.owner = char, others and key:match("^[^-]+") or nil
                 list[#list + 1] = n
             end
         end
@@ -115,8 +115,7 @@ end
 -- The traded items, as entries for the category menu.
 function Tab.Items()
     local entries = {}
-    local chars = ui.Settings().allChars and ns.EconomyCharacters() or { [""] = ns.char }
-    for _, char in pairs(chars) do
+    for _, char in pairs(ui.ShownCharacters()) do
         for _, t in ipairs(char.trades or {}) do
             for _, items in ipairs({ t.gave or {}, t.got or {} }) do
                 for _, item in ipairs(items) do
@@ -510,14 +509,12 @@ local function RefreshTrade()
     NextRow()
     Heading("With " .. (t.player or "?"))
     local history = {}
-    local chars = ui.Settings().allChars and ns.EconomyCharacters() or { [""] = ns.char }
-    for _, c in pairs(chars) do
+    for _, c in pairs(ui.ShownCharacters()) do
         for _, other in ipairs(c.trades or {}) do
             if other.player == t.player then history[#history + 1] = { trade = other, char = c } end
         end
     end
     table.sort(history, function(a, b) return a.trade.time > b.trade.time end)
-    local goldGiven, goldGot, net = 0, 0, 0
     for _, h in ipairs(history) do
         local o = h.trade
         local m = Evaluate(o, Value)
@@ -526,10 +523,7 @@ local function RefreshTrade()
         local r = Full(current and ("|cffffd100" .. when .. "|r") or when,
             SideText(o.gave, o.gaveMoney, GaveEnchant(o)), SideText(o.got, o.gotMoney, GotEnchant(o)), ValueText(m))
         if not current then r.openTrade, r.openChar = o, h.char end
-        goldGiven, goldGot, net = goldGiven + (o.gaveMoney or 0), goldGot + (o.gotMoney or 0), net + m.value
     end
-    Full(format("|cffffd100%d %s|r", #history, #history == 1 and "trade" or "trades"),
-        "Gold given " .. ns.Money(goldGiven), "Gold received " .. ns.Money(goldGot), ui.SignedMoney(net))
 
     for i = count + 1, #pageRows do pageRows[i]:Hide() end
     tradePage.content:SetHeight(max(1, count * ui.ROW_HEIGHT))

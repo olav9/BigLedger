@@ -128,7 +128,7 @@ ns.ItemIDForName = ItemIDForName
 
 -- Gives the entry an item ID if one can be found, and learns its name from it.
 local function ResolveEntryItem(e)
-    if e.noItem then return end  -- gold or an enchant traded
+    if e.noItem then return end  -- gold or an enchant traded, or repairs
     local id = e.itemID or ItemIDFromLink(e.link)
     local name = EntryName(e)
     if id then LearnItem(name, id) else id = ItemIDForName(name) end
@@ -239,7 +239,7 @@ local function InitDB()
     local char = BigLedgerDB.characters[key] or {}
     char.entries = char.entries or {}
     BigLedgerDB.characters[key] = char
-    ns.char = char
+    ns.char, ns.charKey = char, key
     ns.debugMode = BigLedgerDB.debugMode or false
 end
 
@@ -264,6 +264,7 @@ ns.AddEntry = AddEntry
 -- way (it then has a price).
 function ns.MoneyKind(e)
     if e.kind == "sale" or e.kind == "purchase" then return e.kind end
+    if e.kind == "repair" then return "purchase" end  -- money spent
     if e.kind == "trade" and e.price then
         -- A "Gold" event is money itself: given (out) is spent, received is earned.
         if e.goldOnly then return e.out and "purchase" or "sale" end
@@ -703,6 +704,7 @@ local KIND_TEXT = {
     cancelled = "|cffa0a0a0cancelled|r",
     disenchant = "|cffc080ffdisenchanted|r",
     trade = "|cffffd040traded|r",
+    repair = "|cffff8040paid for|r",
 }
 
 local function ListEntries(n)
@@ -727,7 +729,7 @@ local function ListEntries(n)
         local text
         if e.kind == "sale" then
             text = "for " .. Money(e.net or e.price)
-        elseif e.kind == "purchase" then
+        elseif e.kind == "purchase" or e.kind == "repair" then
             text = "for " .. Money(e.price)
         elseif e.kind == "listing" then
             text = "for " .. Money(e.price) .. (e.deposit and (", deposit " .. Money(e.deposit)) or "")
@@ -768,6 +770,13 @@ end
 
 function handlers.PLAYER_LOGIN()
     SaveEconomy()
+    -- Class, race and sex, for the character menu's colours and icons.
+    local _, class = UnitClass("player")
+    if class then ns.char.class = class end
+    local _, race = UnitRace("player")
+    if race then ns.char.race = race end
+    local sex = UnitSex("player")
+    if sex == 2 or sex == 3 then ns.char.sex = sex end
     LearnFromBags()
     ns.UpdateMinimapButton()
 end

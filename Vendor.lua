@@ -1,4 +1,4 @@
--- Vendor purchases and sales. Loaded after BigLedger.lua; uses ns.AddEntry, ns.RemoveEntry, ns.ItemInfo,
+-- Vendor purchases, sales and repairs. Loaded after BigLedger.lua; uses ns.AddEntry, ns.RemoveEntry, ns.ItemInfo,
 -- ns.ItemIDFromLink and ns.Debug.
 --
 -- Purchases: hooking BuyMerchantItem (or PickupMerchantItem, for dragging an item off the vendor) starts
@@ -7,22 +7,35 @@
 --
 -- Sales: every sold item goes to the end of the vendor's buyback list, with its count and price. New rows
 -- there are the sales, however the item was sold. Buying one back undoes its sale, once the item is in the bags.
+-- The list holds 12 rows. Full of equal stacks, it looks the same after selling another, so then the money
+-- received tells how many were sold (CheckFullList).
+--
+-- Repairs: hooking RepairAllItems, or a click on an item with the repair cursor, remembers what repairing
+-- everything costs. What that cost then falls by is what was paid. Repairs the guild bank pays aren't recorded.
 
 local ADDON, ns = ...
 
 local CLOSE_GRACE = 2    -- seconds after the vendor closes for the last bag update to arrive
 local SELL_WINDOW = 10   -- seconds after a sell action that new buyback rows count as sales
 local RETURN_WINDOW = 10 -- seconds after a buyback for the item to arrive
+local BUYBACK_ROWS = BUYBACK_ITEMS_PER_PAGE or 12  -- the most the buyback list holds
+local REPAIR_WINDOW = 10 -- seconds after a repair action for the repair cost to fall
 
 local isOpen = false
+local closed = false     -- the vendor has closed, and isOpen only lasts for the CLOSE_GRACE
 local visit = 0          -- counts vendor visits, so an old visit's close timer can't end a new one
 local vendorName
 local watched = {}       -- [itemID] = { link, unitPrice, have }: items being bought, and their last count
 local visitEntries = {}  -- [kind:itemID:unitPrice] = entry: repeat buys and sales in one visit share an entry
 local buyback = {}       -- the buyback list as last seen: { price, count, link, itemID }, oldest first
+local previous           -- the buyback list before its last change, and how many of its new rows are recorded
+local recordedRows = 0
 local returning = {}     -- [itemID] = { have, items }: items being bought back, and their last count in the bags
 local boughtBack = 0     -- buybacks whose rows haven't left the list yet
 local lastSell = -math.huge
+local lastMoney          -- the money at the last check
+local unclaimed = 0      -- money received that no recorded sale explains; below 0 while a sale's money is on its way
+local repair             -- { cost, money, time }: repairing, with the full repair cost and the money before it
 local toSell = 0         -- stacks sold by recent sell actions and not recorded yet, the most that can be new sales
 
 -------------------------------------------------------------------------------
@@ -169,6 +182,46 @@ local function CheckPurchases()
     end
 end
 
+local function SameRow(a, b)
+    return a.price == b.price and a.count == b.count and (not a.itemID or not b.itemID or a.itemID == b.itemID)
+end
+
+local function RecordSales(list, first, last)
+    for i = first, last do
+        local item = list[i]
+        Record("sale", item.itemID, item.link, item.count, item.price)
+        unclaimed = unclaimed - item.price
+    end
+    toSell = toSell - (last - first + 1)
+end
+
+-- Sales a full list doesn't show. old is the list before, and recorded how many of the new list's last rows are
+-- recorded already. If n more sales would have turned old into the same list, and those rows are worth exactly the
+-- money no sale explains, they were sold. Returns how many.
+local function CheckFullList(old, list, recorded)
+    if #list < BUYBACK_ROWS or #old ~= #list or GetTime() - lastSell > SELL_WINDOW then return 0 end
+    local last, worth = #list - recorded, 0
+    for n = 1, min(last, toSell) do
+        worth = worth + list[last - n + 1].price
+        if worth > unclaimed then return 0 end
+        if worth == unclaimed then
+            for i = 1, last - n do
+                if not SameRow(list[i], old[i + recorded + n]) then return 0 end
+            end
+            ns.Debug("vendor: full buyback list,", n, "more sold by the money", unclaimed)
+            RecordSales(list, last - n + 1, last)
+            return n
+        end
+    end
+    return 0
+end
+
+local function CheckMoney()
+    local money = GetMoney()
+    unclaimed = unclaimed + max(0, money - (lastMoney or money))
+    lastMoney = money
+end
+
 local function CheckSales()
     local list, complete = ReadBuyback()
     -- Only buybacks make the list shorter. With a full list, a sale first gives one without the older rows;
@@ -185,9 +238,7 @@ local function CheckSales()
     for i, new in ipairs(list) do
         local match
         for j = at + 1, #buyback do
-            local old = buyback[j]
-            if old.price == new.price and old.count == new.count
-                and (not old.itemID or not new.itemID or old.itemID == new.itemID) then
+            if SameRow(buyback[j], new) then
                 match = j
                 break
             end
@@ -198,19 +249,59 @@ local function CheckSales()
     if known < #list and GetTime() - lastSell <= SELL_WINDOW then
         local first = max(known + 1, #list - toSell + 1)
         if first > known + 1 then ns.Debug("vendor:", #list - known, "new buyback rows, sold only", toSell) end
-        for i = first, #list do
-            local item = list[i]
-            Record("sale", item.itemID, item.link, item.count, item.price)
-        end
-        toSell = toSell - (#list - first + 1)
+        RecordSales(list, first, #list)
     elseif known < #list then
         ns.Debug("vendor:", #list - known, "buyback rows without a sell action, ignored")
     end
+    -- The money can come after the list, so the list before the last change is kept for the next check.
+    if known < #list then previous, recordedRows = buyback, #list - known end
     buyback = list
+    if previous then recordedRows = recordedRows + CheckFullList(previous, list, recordedRows) end
+    CheckFullList(list, list, 0)
+end
+
+-- One entry per visit, however many items were repaired one by one.
+local function RecordRepair(price)
+    local entry = visitEntries.repair
+    if entry then
+        entry.price = entry.price + price
+        ns.Debug("vendor repair +", price, "now", entry.price)
+        if ns.RefreshWindow then ns.RefreshWindow() end
+        return
+    end
+    visitEntries.repair = ns.AddEntry({
+        kind = "repair", source = "vendor", vendor = vendorName, item = "Repairs", count = 1, price = price,
+        noItem = true,
+    })
+end
+
+local function RepairCost()
+    return GetRepairAllCost and GetRepairAllCost() or 0
+end
+
+local function CheckRepair()
+    if not repair then return end
+    if GetTime() - repair.time > REPAIR_WINDOW then
+        repair = nil
+        return
+    end
+    local paid
+    if closed then
+        -- The repair cost can't be read without a vendor, so go by the money.
+        paid = min(repair.cost, repair.money - GetMoney())
+    else
+        paid = repair.cost - RepairCost()
+    end
+    if paid <= 0 then return end
+    repair.cost, repair.money = repair.cost - paid, GetMoney()
+    if repair.cost <= 0 then repair = nil end
+    RecordRepair(paid)
 end
 
 local function OnUpdate()
     if not (isOpen and ns.char) then return end
+    CheckMoney()
+    CheckRepair()
     CheckReturns()
     CheckPurchases()
     CheckSales()
@@ -240,7 +331,7 @@ end
 
 local function OnSellAction()
     if not isOpen then return end
-    if GetTime() - lastSell > SELL_WINDOW then toSell = 0 end
+    if GetTime() - lastSell > SELL_WINDOW then toSell, unclaimed = 0, 0 end
     lastSell = GetTime()
     toSell = toSell + 1
 end
@@ -272,6 +363,32 @@ local function OnBuyback(index)
     table.insert(r.items, item)
 end
 
+local function StartRepair()
+    if repair then CheckRepair() end
+    if repair then
+        repair.time = GetTime()
+        return
+    end
+    local cost = RepairCost()
+    ns.Debug("vendor repairing, full cost", cost, "money", GetMoney())
+    if cost > 0 then repair = { cost = cost, money = GetMoney(), time = GetTime() } end
+end
+
+local function OnRepairAll(guildBank)
+    if guildBank then
+        if repair then CheckRepair() end
+        repair = nil
+        ns.Debug("vendor repair paid by the guild bank, not recorded")
+    else
+        StartRepair()
+    end
+end
+
+-- A click on an item, equipped or in a bag, repairs it while the repair cursor is on.
+local function OnPickupItem()
+    if isOpen and InRepairMode and InRepairMode() then StartRepair() end
+end
+
 local function Hook(owner, name, fn)
     if not (owner and owner[name]) then return end
     hooksecurefunc(owner, name, function(...)
@@ -287,6 +404,10 @@ Hook(_G, "SellCursorItem", OnSellAction)
 Hook(_G, "UseContainerItem", OnSellAction)
 Hook(C_Container, "UseContainerItem", OnSellAction)
 Hook(C_MerchantFrame, "SellAllJunkItems", OnSellAllJunk)
+Hook(_G, "RepairAllItems", OnRepairAll)
+Hook(_G, "PickupInventoryItem", OnPickupItem)
+Hook(_G, "PickupContainerItem", OnPickupItem)
+Hook(C_Container, "PickupContainerItem", OnPickupItem)
 
 -------------------------------------------------------------------------------
 -- Events
@@ -294,11 +415,12 @@ Hook(C_MerchantFrame, "SellAllJunkItems", OnSellAllJunk)
 
 local function StartVisit()
     visit = visit + 1
-    isOpen = true
+    isOpen, closed = true, false
     wipe(watched)
     wipe(visitEntries)
     wipe(returning)
     lastSell, toSell, boughtBack = -math.huge, 0, 0
+    lastMoney, unclaimed, previous = GetMoney(), 0, nil
     buyback = ReadBuyback()  -- sold on earlier visits
     local name = UnitName("npc")
     vendorName = not (issecretvalue and issecretvalue(name)) and name or nil
@@ -308,10 +430,11 @@ end
 
 local function EndVisit()
     local ending = visit
+    closed = true
     C_Timer.After(CLOSE_GRACE, function()
         if visit ~= ending then return end
         OnUpdate()
-        isOpen = false
+        isOpen, repair = false, nil
     end)
 end
 
@@ -323,6 +446,7 @@ frame:SetScript("OnEvent", function(_, event)
     -- Items the client hadn't loaded when the window opened.
     if event == "MERCHANT_UPDATE" and isOpen then pcall(LearnPrices) end
 end)
-for _, event in ipairs({ "MERCHANT_SHOW", "MERCHANT_CLOSED", "MERCHANT_UPDATE", "BAG_UPDATE_DELAYED", "PLAYER_MONEY" }) do
+for _, event in ipairs({ "MERCHANT_SHOW", "MERCHANT_CLOSED", "MERCHANT_UPDATE", "BAG_UPDATE_DELAYED", "PLAYER_MONEY",
+    "UPDATE_INVENTORY_DURABILITY" }) do
     pcall(frame.RegisterEvent, frame, event)
 end
