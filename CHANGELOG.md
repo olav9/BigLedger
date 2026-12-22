@@ -1,5 +1,9 @@
 # BigLedger changelog
 
+## v1.0.0-beta3
+
+- Fixed sales at a second vendor recording everything you had sold to the vendor before, several times over. A sale is now only recorded once the item has left your bags.
+
 ## v1.0.0-beta2
 
 - Character menu: pick any mix of your characters, with class colours and race icons. "All characters" ticks them all, or goes back to just this one.
