@@ -9,6 +9,8 @@
 -- there are the sales, however the item was sold. Buying one back undoes its sale, once the item is in the bags.
 -- The list holds 12 rows. Full of equal stacks, it looks the same after selling another, so then the money
 -- received tells how many were sold (CheckFullList).
+-- A row is only recorded once its items have left the bags since the vendor opened (SaleLeftBags). The list
+-- outlives the visit, and rows from an earlier vendor were once taken for new sales again and again.
 --
 -- Repairs: hooking RepairAllItems, or a click on an item with the repair cursor, remembers what repairing
 -- everything costs. What that cost then falls by is what was paid. Repairs the guild bank pays aren't recorded.
@@ -37,6 +39,10 @@ local lastMoney          -- the money at the last check
 local unclaimed = 0      -- money received that no recorded sale explains; below 0 while a sale's money is on its way
 local repair             -- { cost, money, time }: repairing, with the full repair cost and the money before it
 local toSell = 0         -- stacks sold by recent sell actions and not recorded yet, the most that can be new sales
+local bagStart = {}      -- [itemID] = count in the bags when the vendor opened
+local cameIn = {}        -- [itemID] = bought or bought back since
+local soldHere = {}      -- [itemID] = recorded as sold since
+local waiting = {}       -- { item, time }: new rows whose items hadn't left the bags yet
 
 -------------------------------------------------------------------------------
 -- Reading the vendor
@@ -45,6 +51,28 @@ local toSell = 0         -- stacks sold by recent sell actions and not recorded 
 local function ItemCount(itemID)
     local getCount = (C_Item and C_Item.GetItemCount) or GetItemCount
     return getCount and getCount(itemID) or 0
+end
+
+-- What the bags hold, by item ID.
+local function CountBags()
+    local counts = {}
+    if not (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemInfo) then return counts end
+    for bag = 0, (NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4) do
+        local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+        for slot = 1, ok and n or 0 do
+            local ok2, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
+            if ok2 and info and info.itemID then counts[info.itemID] = true end
+        end
+    end
+    for itemID in pairs(counts) do counts[itemID] = ItemCount(itemID) end
+    return counts
+end
+
+-- Whether a row's items have left the bags since the vendor opened, beyond the sales recorded already.
+local function SaleLeftBags(item)
+    local id = item.itemID
+    local gone = (bagStart[id] or 0) + (cameIn[id] or 0) - ItemCount(id) - (soldHere[id] or 0)
+    return gone >= item.count
 end
 
 -- Price and units per purchase, whether it also costs something other than money, and the stock (-1: unlimited).
@@ -166,6 +194,7 @@ local function CheckReturns()
             gained = gained - item.count
             local w = watched[itemID]
             if w then w.have = w.have + item.count end
+            cameIn[itemID] = (cameIn[itemID] or 0) + item.count
             UndoSale(item)
         end
         r.have = have - max(0, gained)
@@ -178,7 +207,10 @@ local function CheckPurchases()
         local have = ItemCount(itemID)
         local gained = have - w.have
         w.have = have
-        if gained > 0 then Record("purchase", itemID, w.link, gained, floor(gained * w.unitPrice + 0.5)) end
+        if gained > 0 then
+            cameIn[itemID] = (cameIn[itemID] or 0) + gained
+            Record("purchase", itemID, w.link, gained, floor(gained * w.unitPrice + 0.5))
+        end
     end
 end
 
@@ -186,13 +218,37 @@ local function SameRow(a, b)
     return a.price == b.price and a.count == b.count and (not a.itemID or not b.itemID or a.itemID == b.itemID)
 end
 
+local function RecordSale(item)
+    soldHere[item.itemID] = (soldHere[item.itemID] or 0) + item.count
+    Record("sale", item.itemID, item.link, item.count, item.price)
+    unclaimed = unclaimed - item.price
+end
+
+-- Rows whose items are still in the bags wait for them to leave: the list can change before the bags do.
 local function RecordSales(list, first, last)
     for i = first, last do
         local item = list[i]
-        Record("sale", item.itemID, item.link, item.count, item.price)
-        unclaimed = unclaimed - item.price
+        if SaleLeftBags(item) then
+            RecordSale(item)
+        else
+            waiting[#waiting + 1] = { item = item, time = GetTime() }
+        end
     end
     toSell = toSell - (last - first + 1)
+end
+
+-- Records the waiting rows whose items have left the bags. Those that never do weren't sold now.
+local function CheckWaiting()
+    for i = #waiting, 1, -1 do
+        local w = waiting[i]
+        if SaleLeftBags(w.item) then
+            table.remove(waiting, i)
+            RecordSale(w.item)
+        elseif GetTime() - w.time > SELL_WINDOW or (closed and GetTime() - w.time > CLOSE_GRACE) then
+            table.remove(waiting, i)
+            ns.Debug("vendor: buyback row not recorded, the item never left the bags", w.item.link, "x" .. w.item.count)
+        end
+    end
 end
 
 -- Sales a full list doesn't show. old is the list before, and recorded how many of the new list's last rows are
@@ -304,7 +360,9 @@ local function OnUpdate()
     CheckRepair()
     CheckReturns()
     CheckPurchases()
+    CheckWaiting()
     CheckSales()
+    CheckWaiting()
 end
 
 -------------------------------------------------------------------------------
@@ -421,6 +479,10 @@ local function StartVisit()
     wipe(returning)
     lastSell, toSell, boughtBack = -math.huge, 0, 0
     lastMoney, unclaimed, previous = GetMoney(), 0, nil
+    bagStart = CountBags()
+    wipe(cameIn)
+    wipe(soldHere)
+    wipe(waiting)
     buyback = ReadBuyback()  -- sold on earlier visits
     local name = UnitName("npc")
     vendorName = not (issecretvalue and issecretvalue(name)) and name or nil
